@@ -126,10 +126,13 @@ class Capture extends Writable {
   }
 }
 
-/** Run the CLI in-process and capture what it prints. */
-export async function cli(args, { cwd = ROOT, env = {} } = {}) {
+/**
+ * Run the CLI in-process and capture what it prints. `onListen` is called if
+ * `start` starts listening; closing its server ends the run.
+ */
+export async function cli(args, { cwd = ROOT, env = {}, onListen } = {}) {
   const stdout = new Capture();
   const stderr = new Capture();
-  const code = await run(args, { stdout, stderr, cwd, env: { PATH: process.env.PATH, ...env }, now: steppingClock() });
+  const code = await run(args, { stdout, stderr, cwd, env: { PATH: process.env.PATH, ...env }, now: steppingClock(), onListen });
   return { code, stdout: stdout.text, stderr: stderr.text };
 }

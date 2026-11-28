@@ -5,6 +5,8 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GENESIS, entryHash } from "../src/audit.mjs";
 import { VERSION } from "../src/cli.mjs";
+import { exportHandover } from "../src/export.mjs";
+import { openPortal } from "../src/portal.mjs";
 import { ROOT, cli, tempDir } from "../test-support/helpers.mjs";
 
 test("help, version and usage errors", async () => {
@@ -51,8 +53,8 @@ test("audit verify names the first changed entry and exits 1", async () => {
 /**
  * The expert reader's forge, step by step: seed, write the head down
  * elsewhere, change entry 42 (the finance rejection of REQ-0014), recompute
- * entries 42 to 63 with the exported entryHash, and record the new head in
- * requests.json beside the trail.
+ * entries 42 to 63 with the exported entryHash, and write the new head and
+ * the request's new time into requests.json beside the trail.
  */
 async function forge(data) {
   const path = join(data, "audit.jsonl");
@@ -68,6 +70,9 @@ async function forge(data) {
   await writeFile(path, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
   const store = JSON.parse(await readFile(join(data, "requests.json"), "utf8"));
   store.auditHead = { seq: entries.at(-1).seq, hash: entries.at(-1).hash };
+  // A full rewrite writes the store to match the rewritten trail as well:
+  // the step's new time is the request's last update.
+  store.requests.find((r) => r.id === "REQ-0014").updatedAt = target.at;
   await writeFile(join(data, "requests.json"), JSON.stringify(store, null, 2));
   return store.auditHead;
 }
@@ -280,4 +285,132 @@ test("start refuses a port that is not a port", async () => {
   const result = await cli(["start", "--port", "http", "--data", await tempDir()]);
   assert.equal(result.code, 2);
   assert.match(result.stderr, /--port must be a port number/);
+});
+
+/** Change one request in requests.json only, as a hand edit would; the trail is left alone. */
+async function editStore(data, id, change) {
+  const path = join(data, "requests.json");
+  const store = JSON.parse(await readFile(path, "utf8"));
+  const request = store.requests.find((r) => r.id === id);
+  change(request);
+  await writeFile(path, `${JSON.stringify(store, null, 2)}\n`);
+}
+
+/** Every door that reads the store, with these settings: verify, verify with the head kept elsewhere, export and start. */
+async function doors(data, env, anchor) {
+  return {
+    verify: await cli(["audit", "verify", "--data", data], { env }),
+    anchored: await cli(["audit", "verify", "--expect", anchor, "--data", data], { env }),
+    exported: await cli(["export", "--out", join(await tempDir(), "package"), "--data", data], { env }),
+    started: await startDoor(data, env),
+  };
+}
+
+/** `portal start` on `data`: whether it began serving (then closed at once), and what it printed. */
+async function startDoor(data, env) {
+  let served = false;
+  const onListen = ({ server }) => {
+    served = true;
+    server.close();
+  };
+  const result = await cli(["start", "--port", "0", "--data", data], { env, onListen });
+  return { ...result, code: served ? "served" : result.code };
+}
+
+const KEYED = { PORTAL_AUDIT_KEY: "test-audit-key-not-a-real-one" };
+
+for (const [label, env] of [["with the key", KEYED], ["without the key", {}]]) {
+  test(`the round-3 edit ${label}: REQ-0005 set to approved in requests.json alone is refused by verify, --expect, export and start`, async () => {
+    const data = await tempDir();
+    await cli(["reset", "--data", data], { env });
+    const anchor = JSON.parse((await cli(["audit", "verify", "--json", "--data", data], { env })).stdout).head.hash;
+    await editStore(data, "REQ-0005", (r) => {
+      assert.deepEqual([r.amountCents, r.status], [685000, "finance_review"], "REQ-0005 waits on finance");
+      r.status = "approved";
+    });
+    const reason = "requests.json does not match the audit trail: REQ-0005 status is approved in the store, the trail says finance_review";
+    const { verify, anchored, exported, started } = await doors(data, env, anchor);
+    assert.equal(verify.code, 1);
+    assert.equal(verify.stdout, `✗ ${reason}\n`);
+    assert.equal(anchored.code, 1, "the head kept elsewhere is still in the trail, and the store is refused all the same");
+    assert.equal(anchored.stdout, `✗ ${reason}\n`);
+    assert.equal(exported.code, 1);
+    assert.equal(exported.stderr, `portal: ${reason}. The trail is the record: restore the folder from an export\n`);
+    assert.equal(started.code, 1, "the portal does not open, so operations cannot fulfil REQ-0005");
+    assert.equal(started.stderr, exported.stderr);
+    const asJson = JSON.parse((await cli(["audit", "verify", "--json", "--data", data], { env })).stdout);
+    assert.deepEqual([asJson.ok, asJson.entries, asJson.store], [false, 63, { matches: false, reason }]);
+    await assert.rejects(openPortal({ dataDir: data, auditKey: env.PORTAL_AUDIT_KEY }), /REQ-0005 status is approved in the store, the trail says finance_review/);
+  });
+}
+
+test("a store edit of the amount, or of who asked and who approved, is refused with and without the key", async () => {
+  const edits = [
+    ["the amount", (r) => (r.amountCents = 485000), "REQ-0005 amountCents is 485000 in the store, the trail says 685000"],
+    ["the requester", (r) => (r.requester.role = "Finance lead"), "REQ-0005 requester.role is Finance lead in the store, the trail says Facilities lead"],
+    ["an approver written in", (r) => (r.approvedBy = "Finance lead"), "REQ-0005 approvedBy is Finance lead in the store, the trail records none"],
+    ["a field removed", (r) => delete r.details, "REQ-0005 details is missing from the store, the trail says "],
+  ];
+  for (const env of [KEYED, {}]) {
+    for (const [what, change, named] of edits) {
+      const data = await tempDir();
+      await cli(["reset", "--data", data], { env });
+      const anchor = JSON.parse((await cli(["audit", "verify", "--json", "--data", data], { env })).stdout).head.hash;
+      await editStore(data, "REQ-0005", change);
+      const { verify, anchored, exported, started } = await doors(data, env, anchor);
+      for (const [door, result] of Object.entries({ verify, anchored, exported, started })) {
+        assert.equal(result.code, 1, `${what}, ${door}`);
+        assert.ok(`${result.stdout}${result.stderr}`.includes(named), `${what}, ${door}: ${result.stdout}${result.stderr}`);
+      }
+    }
+  }
+});
+
+test("a store edited while the portal runs: its verify and export refuse it, and the store and the trail it holds stay as they were", async () => {
+  const data = await tempDir();
+  await cli(["reset", "--data", data], { env: KEYED });
+  const portal = await openPortal({ dataDir: data, auditKey: KEYED.PORTAL_AUDIT_KEY });
+  assert.deepEqual((await portal.verify()).store, { matches: true, reason: null });
+  await editStore(data, "REQ-0005", (r) => (r.status = "approved"));
+  const verify = await portal.verify();
+  assert.equal(verify.ok, false);
+  assert.match(verify.broken.reason, /REQ-0005 status is approved in the store, the trail says finance_review/);
+  await assert.rejects(exportHandover({ portal, out: join(await tempDir(), "x") }), /^Error: the data does not match its audit trail, so nothing was exported: requests\.json does not match/);
+  assert.equal(portal.get("REQ-0005").status, "finance_review", "the running portal acts on what the trail says");
+  const refused = await portal.act("REQ-0005", { action: "fulfil", role: "operations" });
+  assert.equal(refused.code, "refused");
+});
+
+test("audit tag will not key a store that is not what the trail says", async () => {
+  const data = await tempDir();
+  await cli(["reset", "--data", data], { env: KEYED });
+  const anchor = JSON.parse((await cli(["audit", "verify", "--json", "--data", data], { env: KEYED })).stdout).head.hash;
+  // A 0.2.0 keyed folder: no keyed head yet.
+  const path = join(data, "requests.json");
+  const { auditHeadMac: _drop, ...untagged } = JSON.parse(await readFile(path, "utf8"));
+  await writeFile(path, JSON.stringify(untagged, null, 2));
+  await editStore(data, "REQ-0005", (r) => (r.status = "approved"));
+  const tagged = await cli(["audit", "tag", "--expect", anchor, "--data", data], { env: KEYED });
+  assert.equal(tagged.code, 1);
+  assert.equal(tagged.stdout, "✗ requests.json does not match the audit trail: REQ-0005 status is approved in the store, the trail says finance_review; nothing written\n");
+  assert.equal(JSON.parse(await readFile(path, "utf8")).auditHeadMac, undefined);
+});
+
+test("ordinary use still opens cleanly, keyed and not: submit, approve, fulfil, restart, verify and export", async () => {
+  for (const auditKey of [KEYED.PORTAL_AUDIT_KEY, undefined]) {
+    const data = await tempDir();
+    const env = auditKey ? KEYED : {};
+    let portal = await openPortal({ dataDir: data, auditKey });
+    const body = { externalId: "crm:CS-9001", source: "crm", type: "purchase", title: "Forklift battery", requester: { role: "Warehouse manager", email: "warehouse.manager@corvane.example" }, amountCents: 720000, currency: "USD", occurredAt: "2026-11-27T08:15:00Z" };
+    const { request } = await portal.submit(body);
+    for (const [action, role] of [["triage", "operations"], ["approve", "manager"], ["approve", "finance"], ["fulfil", "operations"]]) {
+      assert.equal((await portal.act(request.id, { action, role })).ok, true, `${action} as ${role}`);
+    }
+    portal = await openPortal({ dataDir: data, auditKey });
+    assert.equal(portal.recovered, 0);
+    assert.equal(portal.get(request.id).status, "fulfilled");
+    assert.deepEqual((await portal.verify()).store, { matches: true, reason: null });
+    assert.equal((await cli(["audit", "verify", "--data", data], { env })).code, 0);
+    assert.equal((await cli(["export", "--out", join(await tempDir(), "package"), "--data", data], { env })).code, 0);
+  }
 });

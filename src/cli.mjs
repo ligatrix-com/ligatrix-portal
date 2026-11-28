@@ -5,10 +5,10 @@ import { readFileSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs as parse } from "node:util";
-import { headMacProblem, isHash, parseAudit, verifyAudit, verifyAuditText } from "./audit.mjs";
+import { headMacProblem, isHash, parseAudit, verifyAuditText } from "./audit.mjs";
 import { CREDENTIALS_FILE, loadCredentials } from "./credentials.mjs";
 import { exportHandover } from "./export.mjs";
-import { PACKAGE_ROOT, WORKFLOW_PATH, openPortal, project } from "./portal.mjs";
+import { PACKAGE_ROOT, WORKFLOW_PATH, openPortal, project, storeProblem, verifyData } from "./portal.mjs";
 import { reset, seed } from "./seed.mjs";
 import { AUDIT_FILE, STORE_FILE, readState, withHeadMac, writeState } from "./store.mjs";
 import { createHandler, listen } from "./server.mjs";
@@ -23,8 +23,9 @@ const HELP = {
 Commands:
   start                  Serve the portal; seeds the demo data into an empty data folder
   reset                  Clear the data folder and seed the demo data again
-  audit verify           Check every audit entry, the head the store recorded and,
-                         with --expect, a head kept outside the data folder
+  audit verify           Check every audit entry, the head the store recorded, the
+                         store against the trail and, with --expect, a head kept
+                         outside the data folder
   audit tag --expect <h> Key the store's head once, for a keyed trail that has none yet
   export --out <dir>     Write a handover package of the code, the data and the documents
   workflow check [file]  Check a workflow file (the approvals workflow by default)
@@ -62,7 +63,10 @@ demo credentials. With PORTAL_AUDIT_KEY set, every audit entry is keyed.
 
 verify checks that every entry follows the one before it, that no entry's
 hash was changed by hand, and that the log ends where the store says it
-does. Exits 1 and names the first entry that does not match.
+does. Then it replays the log through the workflow and checks that
+requests.json is exactly the state it implies, with or without the key, so a
+request changed in requests.json alone is named with the field. Exits 1 and
+names the first entry, or the request and field, that does not match.
 
 The store sits beside the log, so whoever can write the data folder can
 rewrite the log, or cut entries off its end, and write the matching head,
@@ -76,7 +80,9 @@ and these checks alone then pass. Two options catch that:
                       Some entry must still carry exactly that hash; entries
                       added after it are fine, and any change to it or before
                       it fails. Only this catches the whole folder put back to
-                      an older copy that was keyed at the time.
+                      an older copy that was keyed at the time, both files
+                      deleted, and the trail cut back to an export point with
+                      that export's requests.json put back beside it.
 
 tag writes the store's keyed head once, for a keyed trail whose store has
 none (written by 0.2.0, or lost): the trail must match the key and pass
@@ -174,19 +180,15 @@ export async function run(args, io = {}) {
       if (rest[0] === "tag") return await tagHead({ dataDir, anchor: values.expect, key: auditKey, out, err });
       // Read the files directly: opening the portal refuses a broken trail,
       // and this command exists to say where it is broken.
-      const state = await readState(dataDir);
-      const result = await verifyAudit(join(dataDir, AUDIT_FILE), {
-        expect: state.auditHead,
-        expectMac: state.auditHeadMac,
-        anchor: values.expect,
-        key: auditKey,
-      });
+      const workflow = await loadWorkflow(WORKFLOW_PATH);
+      const result = await verifyData({ dataDir, workflow, key: auditKey, anchor: values.expect });
       if (values.json) out(`${JSON.stringify(result, null, 2)}\n`);
       else if (result.ok) {
         out(`✓ Audit trail verified: ${result.entries} entries, chained by SHA-256${result.keyed ? " and keyed with PORTAL_AUDIT_KEY" : ""}\n`);
         out(`  head   ${result.head.hash}\n`);
         if (result.anchor) out(`  passes through the expected head at entry ${result.anchor.seq}\n`);
-      } else out(`✗ Audit trail broken at entry ${result.broken.seq}: ${result.broken.reason}\n`);
+      } else if (result.store) out(`✗ ${result.store.reason}\n`);
+      else out(`✗ Audit trail broken at entry ${result.broken.seq}: ${result.broken.reason}\n`);
       return result.ok ? 0 : 1;
     }
 
@@ -246,6 +248,9 @@ async function tagHead({ dataDir, anchor, key, out, err }) {
     if (state.auditHead.seq !== chain.head.seq || state.auditHead.hash !== chain.head.hash) {
       return out(`✗ the head ${STORE_FILE} records (entry ${state.auditHead.seq}) is not the trail's last entry (entry ${chain.head.seq}); nothing written\n`), 1;
     }
+    // Never key a store that is not what the trail says.
+    const problem = storeProblem(state, text, await loadWorkflow(WORKFLOW_PATH));
+    if (problem) return out(`✗ ${problem}; nothing written\n`), 1;
   }
   await writeState(dataDir, withHeadMac(state, key));
   out(`✓ ${missing ? `Rebuilt ${STORE_FILE} from the audit trail and keyed its head` : `Keyed the head ${STORE_FILE} records`}: entry ${chain.head.seq}\n`);

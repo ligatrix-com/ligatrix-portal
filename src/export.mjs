@@ -98,7 +98,10 @@ export async function exportHandover({ portal, out, now = () => new Date(), root
   if (inside(resolve(portal.dataDir), target)) throw new Error(`${out} holds the portal's data folder; choose another folder`);
 
   const verify = await portal.verify();
-  if (!verify.ok) throw new Error(`the audit trail is broken, so nothing was exported: ${verify.broken.reason}`);
+  if (!verify.ok) {
+    const what = verify.store ? "the data does not match its audit trail" : "the audit trail is broken";
+    throw new Error(`${what}, so nothing was exported: ${verify.broken.reason}`);
+  }
 
   const state = portal.snapshot();
   const record = exportRecord(state, portal.workflow, now().toISOString());

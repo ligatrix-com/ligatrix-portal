@@ -3,12 +3,15 @@
 // Every change is first appended to the audit trail and then applied to the
 // store, one change at a time. The store is a projection of the trail: replay
 // the trail through the workflow and you get the store back, which is how a
-// restore proves it lost nothing (see `project`).
+// restore proves it lost nothing (see `project`). Opening the portal, verify
+// and export replay the trail the same way and refuse a store that differs
+// from it, so an edit to `requests.json` alone is caught, with or without the
+// audit key (see `storeProblem`).
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { headMacProblem, openAuditLog, parseAudit, verifyAudit } from "./audit.mjs";
+import { canonicalJson, headMacProblem, openAuditLog, parseAudit, verifyAuditText } from "./audit.mjs";
 import { compile } from "./schema.mjs";
 import { AUDIT_FILE, STORE_FILE, STORE_FORMAT, createQueue, emptyState, readState, requestId, withHeadMac, writeState } from "./store.mjs";
 import { loadWorkflow } from "./workflow.mjs";
@@ -90,13 +93,105 @@ export function project(entries, workflow) {
   return state;
 }
 
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const shown = (value) => (typeof value === "string" ? value : canonicalJson(value));
+
+/** Name every field where `stored` and `replayed` differ, both ways, nested fields by their dotted path. */
+function fieldDifferences(prefix, path, stored, replayed, found) {
+  if (isObject(stored) && isObject(replayed)) {
+    const keys = [...Object.keys(stored), ...Object.keys(replayed).filter((k) => !Object.hasOwn(stored, k))];
+    for (const key of keys) fieldDifferences(prefix, path ? `${path}.${key}` : key, stored[key], replayed[key], found);
+    return;
+  }
+  if (canonicalJson(stored) === canonicalJson(replayed)) return;
+  const label = prefix ? `${prefix} ${path}` : path;
+  if (stored === undefined) found.push(`${label} is missing from the store, the trail says ${shown(replayed)}`);
+  else if (replayed === undefined) found.push(`${label} is ${shown(stored)} in the store, the trail records none`);
+  else found.push(`${label} is ${shown(stored)} in the store, the trail says ${shown(replayed)}`);
+}
+
+/**
+ * Every way a stored state differs from the state its audit trail implies
+ * (`project`), naming the request and the field: every field of every
+ * request, both ways, then the request number, the key index and the head.
+ * The keyed head (`auditHeadMac`) is checked on its own, against the key.
+ * An empty list means the store is exactly what the trail says.
+ */
+export function storeDifferences(stored, replayed) {
+  const found = [];
+  const byId = new Map(replayed.requests.map((r) => [r.id, r]));
+  for (const request of stored.requests) {
+    const rebuilt = byId.get(request.id);
+    if (!rebuilt) found.push(`${request.id} is in ${STORE_FILE}, but no audit entry submits it`);
+    else fieldDifferences(request.id, "", request, rebuilt, found);
+    byId.delete(request.id);
+  }
+  for (const id of byId.keys()) found.push(`${id} is in the audit trail, but missing from ${STORE_FILE}`);
+  if (found.length === 0 && stored.requests.map((r) => r.id).join() !== replayed.requests.map((r) => r.id).join()) {
+    found.push(`the requests in ${STORE_FILE} are not in the order the trail submits them`);
+  }
+  const { requests: _s, auditHeadMac: _sm, ...storedRest } = stored;
+  const { requests: _r, auditHeadMac: _rm, ...replayedRest } = replayed;
+  fieldDifferences("", "", storedRest, replayedRest, found);
+  return found;
+}
+
+/**
+ * Replay the trail `text` through the workflow and compare the state it
+ * implies with `stored`. Returns why they disagree, or null when the store is
+ * exactly what the trail says. The trail is the record: a store edited by
+ * hand, without a matching step in the trail, is named here whether or not
+ * the trail is keyed.
+ */
+export function storeProblem(stored, text, workflow) {
+  let replayed;
+  try {
+    replayed = project(parseAudit(text), workflow);
+  } catch (error) {
+    return `the audit trail does not replay through the workflow: ${error.message}`;
+  }
+  const found = storeDifferences(stored, replayed);
+  return found.length === 0 ? null : `${STORE_FILE} does not match the audit trail: ${found.join("; ")}`;
+}
+
+/** The audit trail's text; a missing file is an empty trail. */
+export async function readTrail(path) {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+/**
+ * Verify a data folder: the trail's chain against the head the store records
+ * (or `recorded`, the state a running portal holds), the audit key and an
+ * optional anchor; then, if the chain holds, the store in the folder against
+ * the state the trail implies. `store` is null when the chain itself is
+ * broken, and otherwise says whether the store matches.
+ * @param {{ dataDir: string, workflow: object, key?: string, anchor?: string, recorded?: { auditHead: object, auditHeadMac?: string } }} options
+ */
+export async function verifyData({ dataDir, workflow, key, anchor, recorded }) {
+  const stored = await readState(dataDir);
+  const head = recorded ?? stored;
+  const text = await readTrail(join(dataDir, AUDIT_FILE));
+  const result = verifyAuditText(text, { expect: head.auditHead, expectMac: head.auditHeadMac, key, anchor });
+  if (!result.ok) return { ...result, store: null };
+  const problem = storeProblem(stored, text, workflow);
+  if (!problem) return { ...result, store: { matches: true, reason: null } };
+  return { ...result, ok: false, broken: { seq: null, line: null, reason: problem }, store: { matches: false, reason: problem } };
+}
+
 /**
  * Open the portal on a data folder.
  * `auditKey` (from `PORTAL_AUDIT_KEY`) keys every entry and the head the
  * store records: the trail and that head must already match it, and every
  * write carries their keyed hashes. A store missing, or with no keyed head,
  * beside a keyed trail that holds entries is refused, so the keyed head is
- * checked before the store is ever rebuilt from the trail.
+ * checked before the store is ever rebuilt from the trail. With the key or
+ * without it, the trail is then replayed through the workflow and the store
+ * must be exactly the state it implies, or the portal does not open.
  * @param {{ dataDir: string, now?: () => Date, workflowPath?: string, schemaPath?: string, auditKey?: string }} options
  */
 export async function openPortal({ dataDir, now = () => new Date(), workflowPath = WORKFLOW_PATH, schemaPath = SCHEMA_PATH, auditKey }) {
@@ -126,7 +221,7 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
   // The trail is written before the store. If a write was cut short between
   // the two, the trail is ahead: rebuild the store from it.
   if (audit.head().seq !== state.auditHead.seq || audit.head().hash !== state.auditHead.hash) {
-    const entries = parseAudit(await readFile(auditPath, "utf8").catch(() => ""));
+    const entries = parseAudit(await readTrail(auditPath));
     const known = entries.find((e) => e.seq === state.auditHead.seq);
     const behind = state.auditHead.seq === 0 || (known && known.hash === state.auditHead.hash);
     if (!behind || state.auditHead.seq > audit.head().seq) {
@@ -141,6 +236,12 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
     recovered = audit.head().seq - state.auditHead.seq;
     state = withHeadMac(project(entries, workflow), key);
     await writeState(dataDir, state);
+  } else {
+    // The trail is the record. Replay it and refuse a store that differs,
+    // so a request moved, repriced or rewritten in requests.json alone,
+    // without its step in the trail, is never acted on.
+    const problem = storeProblem(state, await readTrail(auditPath), workflow);
+    if (problem) throw new Error(`${problem}. The trail is the record: restore the folder from an export`);
   }
 
   const queue = createQueue();
@@ -229,7 +330,7 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
 
     /** Audit entries, newest first, optionally for one request. */
     async entries({ request, limit } = {}) {
-      const all = parseAudit(await readFile(auditPath, "utf8").catch(() => ""));
+      const all = parseAudit(await readTrail(auditPath));
       const chosen = all.filter((e) => request === undefined || e.request === request).reverse();
       return limit === undefined ? chosen : chosen.slice(0, limit);
     },
@@ -237,9 +338,10 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
     /**
      * Verify the trail against the head the store recorded, the audit key
      * the portal was opened with (every entry and that head), and an
-     * optional anchor kept elsewhere.
+     * optional anchor kept elsewhere; then replay it and check that
+     * requests.json in the data folder is exactly the state it implies.
      */
-    verify: ({ anchor } = {}) => verifyAudit(auditPath, { expect: state.auditHead, expectMac: state.auditHeadMac, key, anchor }),
+    verify: ({ anchor } = {}) => verifyData({ dataDir, workflow, key, anchor, recorded: state }),
 
     /** What the dashboard shows: counts by status, what waits on whom, totals. */
     summary() {

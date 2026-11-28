@@ -3,10 +3,11 @@
 // intake API (new, repeated, invalid, unauthorised), refuse a step sent with
 // the intake token or as another role, walk one request through every
 // approval with each role's own credential, verify the audit trail, export a
-// handover package and restore it. Then change one entry in the trail by hand
-// and watch verify and export refuse it; then finish that edit properly,
-// recomputing every hash and the store's head, and watch the head kept in
-// the export refuse it.
+// handover package and restore it. Then skip a finance step in requests.json
+// alone and watch verify and export refuse it; then skip one in the trail by
+// hand and watch them refuse that; then finish that edit, recomputing every
+// hash and the store's head, and watch the replay through the workflow and
+// the head kept in the export each refuse it.
 //
 // Exits 1 if any step does not do what it should, so CI runs it on every push.
 
@@ -128,7 +129,19 @@ try {
   print(restore.stdout);
   if (!restore.stdout.includes("matches the export")) fail("the restore did not match the export");
 
-  print("\n# Now skip the finance step in the trail, as a quiet edit would.\n");
+  print("\n# Now skip a finance step in requests.json alone, as a quiet edit would.\n");
+  const storePath = join(data, "requests.json");
+  const storeText = await readFile(storePath, "utf8");
+  const edited = JSON.parse(storeText);
+  const waiting = edited.requests.find((r) => r.status === "finance_review");
+  if (!waiting) fail("no demo request waits on finance");
+  waiting.status = "approved";
+  await writeFile(storePath, JSON.stringify(edited, null, 2));
+  await portalCommand(["audit", "verify"], 1);
+  await portalCommand(["export", "--out", "handover-2"], 1);
+  await writeFile(storePath, storeText);
+
+  print("\n# Now skip the finance step in the trail instead.\n");
   const trail = join(data, "audit.jsonl");
   const lines = (await readFile(trail, "utf8")).split("\n");
   const index = lines.findIndex((line) => line.includes(`"request":"${big.id}"`) && line.includes('"to":"finance_review"'));
@@ -136,7 +149,7 @@ try {
   lines[index] = lines[index].replace('"to":"finance_review"', '"to":"approved"');
   await writeFile(trail, lines.join("\n"));
   await portalCommand(["audit", "verify"], 1);
-  await portalCommand(["export", "--out", "handover-2"], 1);
+  await portalCommand(["export", "--out", "handover-3"], 1);
 
   print("\n# Now finish that edit: recompute every later hash and the head.\n");
   const entries = lines.filter(Boolean).map((line) => JSON.parse(line));
@@ -148,12 +161,13 @@ try {
   const store = JSON.parse(await readFile(join(data, "requests.json"), "utf8"));
   store.auditHead = { seq: entries.at(-1).seq, hash: entries.at(-1).hash };
   await writeFile(join(data, "requests.json"), JSON.stringify(store, null, 2));
-  await portalCommand(["audit", "verify"], 0);
-  // The chain alone passed: every hash and the store's head were rewritten
-  // together. The head written down at the export, kept where this edit
-  // cannot reach, catches it.
+  // The chain now holds: every hash and the store's head were rewritten
+  // together. Replaying the trail through the workflow still refuses the
+  // skipped step, and the head written down at the export, kept where this
+  // edit cannot reach, refuses the rewrite as well.
+  await portalCommand(["audit", "verify"], 1);
   const kept = JSON.parse(await readFile(join(work, "handover", "data", "export.json"), "utf8")).auditHead.hash;
-  print("\n# The head kept from the export catches the full rewrite:\n");
+  print("\n# The head kept from the export catches the rewrite too:\n");
   await portalCommand(["audit", "verify", "--expect", kept], 1);
 
   print("\nEvery step did what it should.\n");

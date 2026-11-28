@@ -17,7 +17,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { verifyAuditText } from "../src/audit.mjs";
 import { cents } from "../src/format.mjs";
-import { WORKFLOW_PATH, openPortal, project } from "../src/portal.mjs";
+import { WORKFLOW_PATH, openPortal, project, storeDifferences } from "../src/portal.mjs";
 import { AUDIT_FILE, STORE_FILE, validateState, withHeadMac, writeFileAtomic } from "../src/store.mjs";
 import { loadWorkflow } from "../src/workflow.mjs";
 
@@ -30,20 +30,6 @@ const exportDir = resolve(from);
 const dataDir = resolve(to);
 const auditKey = process.env.PORTAL_AUDIT_KEY || undefined;
 const anchor = process.env.PORTAL_AUDIT_EXPECT || undefined;
-
-function differences(expected, actual) {
-  const found = [];
-  const byId = new Map(actual.requests.map((r) => [r.id, r]));
-  for (const request of expected.requests) {
-    const rebuilt = byId.get(request.id);
-    if (!rebuilt) found.push(`${request.id} is in requests.json but no audit entry submits it`);
-    else if (JSON.stringify(rebuilt) !== JSON.stringify(request)) found.push(`${request.id} differs from what its audit entries record`);
-    byId.delete(request.id);
-  }
-  for (const id of byId.keys()) found.push(`${id} is in the audit trail but missing from requests.json`);
-  if (expected.nextNumber !== actual.nextNumber) found.push(`next request number ${expected.nextNumber} != ${actual.nextNumber}`);
-  return found;
-}
 
 try {
   const recorded = JSON.parse(await readFile(join(exportDir, "export.json"), "utf8"));
@@ -61,7 +47,8 @@ try {
   const workflow = await loadWorkflow(WORKFLOW_PATH);
   const entries = trail.split("\n").filter(Boolean).map((line) => JSON.parse(line));
   const rebuilt = project(entries, workflow);
-  const found = differences(stored, rebuilt);
+  // The same replay and the same comparison the portal makes when it opens.
+  const found = storeDifferences(stored, rebuilt);
   const value = rebuilt.requests.reduce((sum, r) => sum + (r.amountCents ?? 0), 0);
   if (rebuilt.requests.length !== recorded.requests) found.push(`requests ${rebuilt.requests.length} != ${recorded.requests}`);
   if (value !== recorded.valueCents) found.push(`value ${value} != ${recorded.valueCents}`);

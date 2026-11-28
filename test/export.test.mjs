@@ -132,7 +132,7 @@ test("the restore fails on a changed trail, a changed record, a forged move, two
     state.requests[0].status = "approved";
     await writeFile(join(dir, "requests.json"), JSON.stringify(state));
   });
-  assert.match(status.stderr, /REQ-0001 differs from what its audit entries record/);
+  assert.match(status.stderr, /restore does not match the export: REQ-0001 status is approved in the store, the trail says fulfilled\n$/);
 
   // A move the workflow forbids, appended with correct hashes and a matching head.
   const forged = await restore(async (dir) => {

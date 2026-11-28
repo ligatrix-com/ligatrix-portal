@@ -73,7 +73,8 @@ function chainLine(verify) {
   if (verify.ok) {
     return `<div class="chain"><span class="dot"></span><span>Audit trail verified: ${verify.entries} entries, each chained to the one before by SHA-256. Head <code>${e(verify.head.hash.slice(0, 12))}…</code></span></div>`;
   }
-  return `<div class="chain"><span class="dot dot-bad"></span><span><b>Audit trail broken:</b> ${e(verify.broken.reason)}</span></div>`;
+  const label = verify.store ? "The data does not match its audit trail:" : "Audit trail broken:";
+  return `<div class="chain"><span class="dot dot-bad"></span><span><b>${label}</b> ${e(verify.broken.reason)}</span></div>`;
 }
 
 /** The dashboard: requests by status, what waits on whom, the latest audit entries. */
