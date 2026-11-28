@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-11-28
+
+### Security
+
+- With `PORTAL_AUDIT_KEY` set, a cut from the end of the audit trail is refused. Before, someone who could write the
+  data folder could delete the last entry, point `auditHead` in `requests.json` at the entry before it and set the
+  request back, and keyed verify passed, because the key covered each entry but not the recorded head.
+  `requests.json` now carries `auditHeadMac`, an HMAC-SHA-256 of that head (the entry count and the last hash), and
+  `audit verify`, start, export and `scripts/restore.mjs` refuse a missing or wrong one while the key is set.
+- With the key, a missing `requests.json` beside a trail that holds entries is refused, and the store is rolled
+  forward one entry at most, which is all a stop between two writes leaves.
+
+### Added
+
+- `portal audit tag --expect <sha256>` writes the keyed head once, for a keyed folder written by 0.2.0 or one whose
+  `requests.json` was lost. The trail must match the key and pass through the head from the latest export; a keyed head
+  that does not match is never rewritten.
+- `headMac` and `headMacProblem` in `src/audit.mjs`; `verifyAuditText` takes `expectMac`.
+
+### Changed
+
+- The README, `SECURITY.md` and the handover runbook say exactly what each check catches: the key catches an edit, a
+  forge and a cut from the end made without it; only `--expect`, with the head from the latest export kept outside the
+  folder, catches the whole folder put back to an older copy keyed at the time.
+- `scripts/restore.mjs` refuses an export whose `requests.json` and `export.json` record different heads.
+
 ## [0.2.0] - 2026-11-28
 
 ### Security
