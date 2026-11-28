@@ -81,7 +81,7 @@ export const isHash = (value) => typeof value === "string" && HEX64.test(value);
  */
 export function headMacProblem(head, mac, key) {
   if (mac === undefined) {
-    return `the head requests.json records (entry ${head.seq}) carries no keyed hash: it was written without the audit key, or its keyed hash was removed`;
+    return `the head requests.json records (entry ${head.seq}) carries no keyed hash: it was written without the audit key (as 0.2.0 wrote it), or its keyed hash was removed; to key it, run "portal audit tag --expect <head>" with the head from your latest export`;
   }
   if (!sameHex(mac, headMac(head, key))) {
     return `the head requests.json records (entry ${head.seq}) does not match the audit key: the head was rewritten without that key, as when entries are cut from the end`;

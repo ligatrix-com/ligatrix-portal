@@ -385,10 +385,15 @@ test("audit tag will not key a store that is not what the trail says", async () 
   const data = await tempDir();
   await cli(["reset", "--data", data], { env: KEYED });
   const anchor = JSON.parse((await cli(["audit", "verify", "--json", "--data", data], { env: KEYED })).stdout).head.hash;
-  // A 0.2.0 keyed folder: no keyed head yet.
+  // A 0.2.0 keyed folder: no keyed head yet. Its refusal names the command that adds one.
+  await editStore(data, "REQ-0005", () => {});
   const path = join(data, "requests.json");
   const { auditHeadMac: _drop, ...untagged } = JSON.parse(await readFile(path, "utf8"));
   await writeFile(path, JSON.stringify(untagged, null, 2));
+  const started = await startDoor(data, KEYED);
+  assert.equal(started.code, 1);
+  assert.match(started.stderr, /carries no keyed hash: .*; to key it, run "portal audit tag --expect <head>" with the head from your latest export\n$/);
+  assert.match((await cli(["audit", "verify", "--data", data], { env: KEYED })).stdout, /run "portal audit tag --expect <head>"/);
   await editStore(data, "REQ-0005", (r) => (r.status = "approved"));
   const tagged = await cli(["audit", "tag", "--expect", anchor, "--data", data], { env: KEYED });
   assert.equal(tagged.code, 1);

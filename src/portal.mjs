@@ -211,10 +211,11 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
       state = withHeadMac(emptyState(), key);
       await writeState(dataDir, state);
     } else if (state.auditHead.seq === 0 && state.auditHeadMac === undefined && audit.head().seq > 0) {
-      throw new Error(`${STORE_FILE} is missing or records no keyed head, but the keyed audit trail holds ${audit.head().seq} entries: restore the folder from an export`);
+      throw new Error(`${STORE_FILE} is missing or records no keyed head, but the keyed audit trail holds ${audit.head().seq} entries: restore the folder from an export, or run "portal audit tag --expect <head>" with the head from your latest export`);
     } else {
       const problem = headMacProblem(state.auditHead, state.auditHeadMac, key);
-      if (problem) throw new Error(`${problem}: run "portal audit verify --data ${dataDir}"`);
+      // A missing keyed head already names "portal audit tag", the command that adds one.
+      if (problem) throw new Error(state.auditHeadMac === undefined ? problem : `${problem}: run "portal audit verify --data ${dataDir}"`);
     }
   }
 
