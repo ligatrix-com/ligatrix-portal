@@ -2,14 +2,15 @@
 // the audit trail, export a handover package, check a workflow file.
 
 import { readFileSync } from "node:fs";
+import { access, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs as parse } from "node:util";
-import { isHash, verifyAudit } from "./audit.mjs";
+import { headMacProblem, isHash, parseAudit, verifyAudit, verifyAuditText } from "./audit.mjs";
 import { CREDENTIALS_FILE, loadCredentials } from "./credentials.mjs";
 import { exportHandover } from "./export.mjs";
-import { PACKAGE_ROOT, openPortal } from "./portal.mjs";
+import { PACKAGE_ROOT, WORKFLOW_PATH, openPortal, project } from "./portal.mjs";
 import { reset, seed } from "./seed.mjs";
-import { AUDIT_FILE, readState } from "./store.mjs";
+import { AUDIT_FILE, STORE_FILE, readState, withHeadMac, writeState } from "./store.mjs";
 import { createHandler, listen } from "./server.mjs";
 import { loadWorkflow } from "./workflow.mjs";
 
@@ -24,6 +25,7 @@ Commands:
   reset                  Clear the data folder and seed the demo data again
   audit verify           Check every audit entry, the head the store recorded and,
                          with --expect, a head kept outside the data folder
+  audit tag --expect <h> Key the store's head once, for a keyed trail that has none yet
   export --out <dir>     Write a handover package of the code, the data and the documents
   workflow check [file]  Check a workflow file (the approvals workflow by default)
 
@@ -44,7 +46,8 @@ Environment:
   PORTAL_INTAKE_TOKEN     Bearer token that may only send requests in (POST /api/requests)
   PORTAL_APPROVER_TOKENS  One approval credential per role: role=credential,role=credential,...
                           Unset, the demo values in <data>/credentials.json are used and printed
-  PORTAL_AUDIT_KEY        Keys every audit entry with HMAC-SHA-256; set it before the first entry
+  PORTAL_AUDIT_KEY        Keys every audit entry and the store's head with HMAC-SHA-256;
+                          set it before the first entry
   PORTAL_COOKIE_SECRET    Secret that signs the sign-in cookie; a random one is made if unset
   PORTAL_SECURE_COOKIES   Set to 1 behind HTTPS to mark the cookie Secure
 `,
@@ -55,21 +58,30 @@ and nothing else, then seeds the Corvane demo data again and writes new random
 demo credentials. With PORTAL_AUDIT_KEY set, every audit entry is keyed.
 `,
   audit: `Usage: portal audit verify [--data <dir>] [--expect <sha256>] [--json]
+       portal audit tag --expect <sha256> [--data <dir>]
 
-Checks that every entry follows the one before it, that no entry's hash was
-changed by hand, and that the log ends where the store says it does. Exits 1
-and names the first entry that does not match.
+verify checks that every entry follows the one before it, that no entry's
+hash was changed by hand, and that the log ends where the store says it
+does. Exits 1 and names the first entry that does not match.
 
 The store sits beside the log, so whoever can write the data folder can
-rewrite the whole log and its head, and these checks alone then pass. Two
-options catch that rewrite:
-  --expect <sha256>   A head written down outside the data folder earlier (an
-                      export's auditHead, a ticket, a second system). Some
-                      entry must still carry exactly that hash; entries added
-                      after it are fine, and any change to it or before it fails.
+rewrite the log, or cut entries off its end, and write the matching head,
+and these checks alone then pass. Two options catch that:
   PORTAL_AUDIT_KEY    With the key the log was written with, every entry's
-                      keyed hash is checked too, so an entry rewritten
-                      without the key is named.
+                      keyed hash and the store's keyed head are checked too,
+                      so an edit, a forge or a cut from the end made without
+                      the key is named. A missing keyed head is refused.
+  --expect <sha256>   A head written down outside the data folder earlier (the
+                      latest export's auditHead, a ticket, a second system).
+                      Some entry must still carry exactly that hash; entries
+                      added after it are fine, and any change to it or before
+                      it fails. Only this catches the whole folder put back to
+                      an older copy that was keyed at the time.
+
+tag writes the store's keyed head once, for a keyed trail whose store has
+none (written by 0.2.0, or lost): the trail must match the key and pass
+through --expect, the head from your latest export. Entries after that head
+are taken as they stand. A trail written without the key cannot be keyed.
 `,
   export: `Usage: portal export --out <dir> [--data <dir>] [--json]
 
@@ -155,14 +167,20 @@ export async function run(args, io = {}) {
     }
 
     if (command === "audit") {
-      if (rest[0] !== "verify") return err('portal: "audit" needs a subcommand: portal audit verify\n'), 2;
+      if (rest[0] !== "verify" && rest[0] !== "tag") return err('portal: "audit" needs a subcommand: portal audit verify, or portal audit tag\n'), 2;
       if (values.expect !== undefined && !isHash(values.expect)) {
         return err("portal: --expect needs the full head: 64 lowercase hex characters, as in export.json's auditHead.hash\n"), 2;
       }
+      if (rest[0] === "tag") return await tagHead({ dataDir, anchor: values.expect, key: auditKey, out, err });
       // Read the files directly: opening the portal refuses a broken trail,
       // and this command exists to say where it is broken.
       const state = await readState(dataDir);
-      const result = await verifyAudit(join(dataDir, AUDIT_FILE), { expect: state.auditHead, anchor: values.expect, key: auditKey });
+      const result = await verifyAudit(join(dataDir, AUDIT_FILE), {
+        expect: state.auditHead,
+        expectMac: state.auditHeadMac,
+        anchor: values.expect,
+        key: auditKey,
+      });
       if (values.json) out(`${JSON.stringify(result, null, 2)}\n`);
       else if (result.ok) {
         out(`✓ Audit trail verified: ${result.entries} entries, chained by SHA-256${result.keyed ? " and keyed with PORTAL_AUDIT_KEY" : ""}\n`);
@@ -198,6 +216,43 @@ export async function run(args, io = {}) {
     return 1;
   }
   return 2;
+}
+
+/**
+ * `portal audit tag`: write the store's keyed head once, for a keyed trail
+ * whose store has none. The trail must match the key and pass through a head
+ * kept outside the folder; a missing store is rebuilt from the trail.
+ */
+async function tagHead({ dataDir, anchor, key, out, err }) {
+  if (!key) return err("portal: audit tag needs PORTAL_AUDIT_KEY, the key the audit trail was written with\n"), 2;
+  if (anchor === undefined) return err("portal: audit tag needs --expect <sha256>: the head from your latest export, kept outside the data folder\n"), 2;
+  const text = await readFile(join(dataDir, AUDIT_FILE), "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const chain = verifyAuditText(text, { key, anchor });
+  if (!chain.ok) return out(`✗ Audit trail broken at entry ${chain.broken.seq}: ${chain.broken.reason}\n`), 1;
+  const missing = await access(join(dataDir, STORE_FILE)).then(() => false, () => true);
+  let state;
+  if (missing) {
+    state = project(parseAudit(text), await loadWorkflow(WORKFLOW_PATH));
+  } else {
+    state = await readState(dataDir);
+    if (state.auditHeadMac !== undefined) {
+      const problem = headMacProblem(state.auditHead, state.auditHeadMac, key);
+      if (problem) return out(`✗ ${problem}; it is not rewritten: restore the folder from an export\n`), 1;
+      return out(`✓ ${STORE_FILE} already carries the keyed head for entry ${state.auditHead.seq}; nothing written\n`), 0;
+    }
+    if (state.auditHead.seq !== chain.head.seq || state.auditHead.hash !== chain.head.hash) {
+      return out(`✗ the head ${STORE_FILE} records (entry ${state.auditHead.seq}) is not the trail's last entry (entry ${chain.head.seq}); nothing written\n`), 1;
+    }
+  }
+  await writeState(dataDir, withHeadMac(state, key));
+  out(`✓ ${missing ? `Rebuilt ${STORE_FILE} from the audit trail and keyed its head` : `Keyed the head ${STORE_FILE} records`}: entry ${chain.head.seq}\n`);
+  out(`  head   ${chain.head.hash}\n`);
+  const after = chain.anchor.seq < chain.head.seq ? `; entries ${chain.anchor.seq + 1} to ${chain.head.seq} after it are taken as they stand` : "";
+  out(`  passes through the expected head at entry ${chain.anchor.seq}${after}\n`);
+  return 0;
 }
 
 async function start({ values, env, dataDir, now, out, err, auditKey, onListen }) {

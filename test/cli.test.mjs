@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GENESIS, entryHash } from "../src/audit.mjs";
 import { VERSION } from "../src/cli.mjs";
@@ -105,6 +105,115 @@ test("the reader's forge on a keyed trail: verify with the key names entry 42, a
   assert.equal(exported.code, 1);
   assert.match(exported.stderr, /entry 42 \(line 42\) does not match the audit key/);
   assert.equal((await cli(["audit", "verify", "--data", data], { env: { PORTAL_AUDIT_KEY: "a-different-key" } })).code, 1);
+});
+
+/**
+ * The round-2 cut: delete the last audit entry, point the store's head at the
+ * entry before it and put that request back as it was, with no hash
+ * recomputed. Returns the head that was cut off.
+ */
+async function cutLast(data) {
+  const path = join(data, "audit.jsonl");
+  const lines = (await readFile(path, "utf8")).split("\n").filter(Boolean);
+  const cut = JSON.parse(lines.pop());
+  assert.deepEqual([cut.seq, cut.request, cut.data.from], [63, "REQ-0022", "submitted"]);
+  await writeFile(path, `${lines.join("\n")}\n`);
+  const last = JSON.parse(lines.at(-1));
+  const store = JSON.parse(await readFile(join(data, "requests.json"), "utf8"));
+  store.auditHead = { seq: last.seq, hash: last.hash };
+  const request = store.requests.find((r) => r.id === cut.request);
+  request.status = cut.data.from;
+  request.updatedAt = request.receivedAt;
+  await writeFile(join(data, "requests.json"), JSON.stringify(store, null, 2));
+  return { seq: cut.seq, hash: cut.hash };
+}
+
+test("the round-2 cut on a keyed trail: last entry deleted, head and state set back; verify, export and restore refuse it", async () => {
+  const data = await tempDir();
+  const env = { PORTAL_AUDIT_KEY: "test-audit-key-not-a-real-one" };
+  await cli(["reset", "--data", data], { env });
+  await cutLast(data);
+  const result = await cli(["audit", "verify", "--data", data], { env });
+  assert.equal(result.code, 1, result.stdout);
+  assert.equal(result.stdout, "✗ Audit trail broken at entry 62: the head requests.json records (entry 62) does not match the audit key: the head was rewritten without that key, as when entries are cut from the end\n");
+  const exported = await cli(["export", "--out", join(await tempDir(), "package"), "--data", data], { env });
+  assert.equal(exported.code, 1);
+  assert.match(exported.stderr, /the head requests\.json records \(entry 62\) does not match the audit key/);
+  assert.equal((await cli(["audit", "verify", "--data", data])).code, 0, "without the key the cut is not caught: that needs the key or --expect");
+
+  // The same cut in a keyed export's data, export.json's head set back too, is refused by the restore.
+  const good = await tempDir();
+  await cli(["reset", "--data", good], { env });
+  const pkg = join(await tempDir(), "package");
+  assert.equal((await cli(["export", "--out", pkg, "--data", good], { env })).code, 0);
+  await cutLast(join(pkg, "data"));
+  const record = JSON.parse(await readFile(join(pkg, "data", "export.json"), "utf8"));
+  const state = JSON.parse(await readFile(join(pkg, "data", "requests.json"), "utf8"));
+  await writeFile(join(pkg, "data", "export.json"), JSON.stringify({ ...record, auditHead: state.auditHead, auditEntries: 62 }));
+  const restore = (extra) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [join(ROOT, "scripts", "restore.mjs"), join(pkg, "data"), join(pkg, "restored")], { env: { PATH: process.env.PATH, ...extra } });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => (stderr += chunk));
+      child.once("exit", (code) => resolve({ code, stderr }));
+    });
+  const refused = await restore(env);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /^restore failed: audit trail: the head requests\.json records \(entry 62\) does not match the audit key/);
+});
+
+test("audit tag keys the head once, for a keyed folder that has none, against a head kept outside it", async () => {
+  const data = await tempDir();
+  const env = { PORTAL_AUDIT_KEY: "test-audit-key-not-a-real-one" };
+  await cli(["reset", "--data", data], { env });
+  const store = join(data, "requests.json");
+  const { auditHeadMac: _tag, ...asOld } = JSON.parse(await readFile(store, "utf8")); // as 0.2.0 wrote it
+  await writeFile(store, JSON.stringify(asOld, null, 2));
+  const untagged = await cli(["audit", "verify", "--data", data], { env });
+  assert.equal(untagged.code, 1);
+  assert.match(untagged.stdout, /^✗ Audit trail broken at entry 63: the head requests\.json records \(entry 63\) carries no keyed hash/);
+  assert.equal((await cli(["export", "--out", join(await tempDir(), "p"), "--data", data], { env })).code, 1);
+
+  const entries = (await readFile(join(data, "audit.jsonl"), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const head = entries.at(-1).hash;
+  assert.equal((await cli(["audit", "tag", "--expect", head, "--data", data])).code, 2, "no key");
+  assert.equal((await cli(["audit", "tag", "--data", data], { env })).code, 2, "no head kept outside");
+  const wrong = await cli(["audit", "tag", "--expect", "a".repeat(64), "--data", data], { env });
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.stdout, /^✗ Audit trail broken at entry 63: no entry carries the expected head aaaaaaaaaaaa…/);
+
+  const tagged = await cli(["audit", "tag", "--expect", entries[59].hash, "--data", data], { env });
+  assert.equal(tagged.code, 0, tagged.stderr);
+  assert.equal(tagged.stdout, `✓ Keyed the head requests.json records: entry 63\n  head   ${head}\n  passes through the expected head at entry 60; entries 61 to 63 after it are taken as they stand\n`);
+  assert.equal((await cli(["audit", "verify", "--data", data], { env })).code, 0);
+  assert.equal((await cli(["audit", "tag", "--expect", head, "--data", data], { env })).stdout, "✓ requests.json already carries the keyed head for entry 63; nothing written\n");
+
+  await cutLast(data);
+  const cut = await cli(["audit", "tag", "--expect", entries[59].hash, "--data", data], { env });
+  assert.equal(cut.code, 1, "a wrong keyed head is never rewritten");
+  assert.match(cut.stdout, /does not match the audit key: .*; it is not rewritten: restore the folder from an export\n$/);
+});
+
+test("audit tag rebuilds a lost store from a keyed trail, and will not key a trail written without the key", async () => {
+  const data = await tempDir();
+  const env = { PORTAL_AUDIT_KEY: "test-audit-key-not-a-real-one" };
+  await cli(["reset", "--data", data], { env });
+  const store = join(data, "requests.json");
+  const before = JSON.parse(await readFile(store, "utf8"));
+  const head = before.auditHead.hash;
+  await rm(store);
+  assert.equal((await cli(["audit", "verify", "--data", data], { env })).code, 1, "a missing store has no keyed head");
+  const rebuilt = await cli(["audit", "tag", "--expect", head, "--data", data], { env });
+  assert.equal(rebuilt.code, 0, rebuilt.stderr);
+  assert.match(rebuilt.stdout, /^✓ Rebuilt requests\.json from the audit trail and keyed its head: entry 63\n.*\n  passes through the expected head at entry 63\n$/);
+  assert.deepEqual(JSON.parse(await readFile(store, "utf8")), before);
+
+  const plain = await tempDir();
+  await cli(["reset", "--data", plain]);
+  const anchor = JSON.parse((await cli(["audit", "verify", "--json", "--data", plain])).stdout).head.hash;
+  const refused = await cli(["audit", "tag", "--expect", anchor, "--data", plain], { env });
+  assert.equal(refused.code, 1);
+  assert.match(refused.stdout, /entry 1 \(line 1\) carries no keyed hash/);
 });
 
 test("export writes the package and prints what it holds", async () => {
