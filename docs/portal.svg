@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="658" viewBox="0 0 1200 658" role="img" aria-labelledby="title desc">
+  <title id="title">An operations portal and the run that proves it</title>
+  <desc id="desc">Left: what the portal does, from intake to export. Right: the output of npm run example, taking requests in, approving one through finance, verifying and restoring the audit trail, and refusing a changed entry.</desc>
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+    .h { font-size: 15px; font-weight: 600; fill: #0a2540; letter-spacing: .2px; }
+    .file { font-size: 15px; fill: #0a2540; }
+    .dir { font-size: 15px; fill: #533afd; font-weight: 600; }
+    .note { font-size: 13.5px; fill: #50617a; }
+    .key { font-size: 15px; fill: #0a2540; font-weight: 600; }
+    .t { font-size: 13.5px; fill: #c9d6ea; }
+    .p { fill: #7f8fa8; }
+    .ok { fill: #4ade80; }
+    .bad { fill: #f87171; }
+    .dim { fill: #7f8fa8; }
+    .w { fill: #ffffff; font-weight: 600; }
+  </style>
+  <rect width="1200" height="658" fill="#f6f9fc"/>
+
+  <!-- the portal -->
+  <rect x="32" y="32" width="512" height="594" rx="12" fill="#ffffff" stroke="#e3e8ee"/>
+  <text x="60" y="72" class="sans h">What the portal does</text>
+  <text x="60" y="94" class="sans note">One Node.js process, no packages to install.</text>
+  <line x1="60" y1="114" x2="516" y2="114" stroke="#e3e8ee"/>
+
+  <g class="mono">
+    <text x="84" y="160" class="key">POST /api/requests</text>
+    <text x="84" y="200" class="dir">workflows/</text>
+    <text x="104" y="226" class="file">approvals.json</text>
+    <text x="84" y="266" class="key">audit.jsonl</text>
+    <text x="84" y="306" class="file">GET /</text>
+    <text x="84" y="346" class="file">GET /requests/:id</text>
+    <text x="84" y="386" class="key">portal audit verify</text>
+    <text x="84" y="426" class="key">portal export</text>
+    <text x="84" y="466" class="file">npm run reset</text>
+  </g>
+  <g class="sans note">
+    <text x="300" y="160">checked, taken in once per key</text>
+    <text x="300" y="200">approvals as data: 8 states</text>
+    <text x="300" y="226">12 moves, tested one by one</text>
+    <text x="300" y="266">every step, chained by SHA-256</text>
+    <text x="300" y="306">the dashboard, built on the server</text>
+    <text x="300" y="346">the request, its next step</text>
+    <text x="300" y="386">names the first changed entry</text>
+    <text x="300" y="426">code, data, docs, restore drill</text>
+    <text x="300" y="466">the demo data, as it was</text>
+  </g>
+  <text x="60" y="566" class="sans note">Requests come in from other systems or the form,</text>
+  <text x="60" y="588" class="sans note">move only along the approvals the data allows, and</text>
+  <text x="60" y="610" class="sans note">leave a trail that shows any later edit.</text>
+
+  <!-- the run -->
+  <rect x="576" y="32" width="592" height="594" rx="12" fill="#0a2540"/>
+  <circle cx="604" cy="58" r="5" fill="#3c5172"/>
+  <circle cx="622" cy="58" r="5" fill="#3c5172"/>
+  <circle cx="640" cy="58" r="5" fill="#3c5172"/>
+  <g class="mono t">
+    <text x="604" y="104"><tspan class="p">$ </tspan><tspan class="w">POST /api/requests</tspan>&#160;&#160;refund.json</text>
+    <text x="604" y="126"><tspan class="ok">201</tspan> REQ-0023 submitted</text>
+    <text x="604" y="162"><tspan class="p">$ </tspan><tspan class="w">POST /api/requests</tspan>&#160;&#160;refund.json, sent again</text>
+    <text x="604" y="184"><tspan class="ok">200</tspan> REQ-0023 duplicate: nothing written</text>
+    <text x="604" y="220"><tspan class="p">$ </tspan><tspan class="w">approve</tspan> REQ-0024: operations, manager, finance</text>
+    <text x="604" y="242"><tspan class="ok">200</tspan> submitted → in_review → finance_review → approved</text>
+    <text x="604" y="278"><tspan class="p">$ </tspan><tspan class="w">portal audit verify</tspan></text>
+    <text x="604" y="300"><tspan class="ok">✓</tspan> Audit trail verified: 68 entries, chained by SHA-256 (head</text>
+    <text x="604" y="322">30a3a6203881…)</text>
+    <text x="604" y="358"><tspan class="p">$ </tspan><tspan class="w">node</tspan> handover/code/scripts/restore.mjs handover/data restored</text>
+    <text x="604" y="380">restored 24 requests and 68 audit entries; every step replayed</text>
+    <text x="604" y="402">through the workflow; value $48,142.90 matches the export of</text>
+    <text x="604" y="424">2026-11-28</text>
+    <text x="604" y="460" class="dim"># Now skip the finance step in the trail, as a quiet edit would.</text>
+    <text x="604" y="482"><tspan class="p">$ </tspan><tspan class="w">portal audit verify</tspan></text>
+    <text x="604" y="504"><tspan class="bad">✗</tspan> Audit trail broken at entry 67: entry 67 (line 67) was changed</text>
+    <text x="604" y="526">after it was written: its hash does not match its contents</text>
+    <text x="604" y="576"><tspan class="ok">Every step did what it should.</tspan></text>
+  </g>
+  <text x="604" y="610" class="sans" font-size="13.5" fill="#7f8fa8">Output of npm run example, a few steps left out. CI runs it on every push.</text>
+</svg>
