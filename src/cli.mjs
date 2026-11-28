@@ -5,9 +5,11 @@ import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { parseArgs as parse } from "node:util";
+import { verifyAudit } from "./audit.mjs";
 import { exportHandover } from "./export.mjs";
 import { PACKAGE_ROOT, openPortal } from "./portal.mjs";
 import { reset, seed } from "./seed.mjs";
+import { AUDIT_FILE, readState } from "./store.mjs";
 import { createHandler, listen } from "./server.mjs";
 import { loadWorkflow } from "./workflow.mjs";
 
@@ -135,8 +137,10 @@ export async function run(args, io = {}) {
 
     if (command === "audit") {
       if (rest[0] !== "verify") return err('portal: "audit" needs a subcommand: portal audit verify\n'), 2;
-      const portal = await openPortal({ dataDir, now });
-      const result = await portal.verify();
+      // Read the files directly: opening the portal refuses a broken trail,
+      // and this command exists to say where it is broken.
+      const state = await readState(dataDir);
+      const result = await verifyAudit(join(dataDir, AUDIT_FILE), { expect: state.auditHead });
       if (values.json) out(`${JSON.stringify(result, null, 2)}\n`);
       else if (result.ok) out(`✓ Audit trail verified: ${result.entries} entries, chained by SHA-256 (head ${result.head.hash.slice(0, 12)}…)\n`);
       else out(`✗ Audit trail broken at entry ${result.broken.seq}: ${result.broken.reason}\n`);

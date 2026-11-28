@@ -108,7 +108,7 @@ export function createHandler({ portal, intakeToken, cookieSecret, secureCookies
         if (error.status === 400) return sendJson(res, 400, { errors: [{ path: "", message: error.message }] });
         throw error;
       }
-      const result = await portal.submit(body, { idempotencyKey: req.headers["idempotency-key"], actor: body?.source ? `api:${body.source}` : undefined });
+      const result = await portal.submit(body, { idempotencyKey: req.headers["idempotency-key"] ?? "", actor: body?.source ? `api:${body.source}` : undefined });
       if (!result.ok) return sendJson(res, 400, { errors: result.errors });
       const { id, status } = result.request;
       if (!result.duplicate) log(`intake ${id} from ${body.source}`);

@@ -33,9 +33,14 @@ const SKIP = new Set(["node_modules", "var", ".git"]);
 
 const CSV_COLUMNS = ["id", "external_id", "source", "type", "title", "requester_role", "amount_cents", "currency", "status", "received_at", "updated_at"];
 
-/** Quote a CSV field when it needs it (RFC 4180). */
+/**
+ * Quote a CSV field when it needs it (RFC 4180). A field a spreadsheet would
+ * run as a formula gets a leading apostrophe, so a title typed into the
+ * intake form cannot become a formula in whoever opens the CSV.
+ */
 export function csvField(value) {
-  const text = value === undefined || value === null ? "" : String(value);
+  let text = value === undefined || value === null ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
