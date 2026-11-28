@@ -5,6 +5,49 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-28
+
+### Security
+
+- The actions API no longer takes the role from the request body. Before, the one intake token could approve a request
+  as any role, the finance lead included. There are now two kinds of credential:
+  - the intake token (`PORTAL_INTAKE_TOKEN`) may only send requests in, with `POST /api/requests`;
+  - an approval credential, one per role (`PORTAL_APPROVER_TOKENS`, `role=credential,...`), reads requests and takes steps
+    as its own role only.
+  The intake token gets `403` on every other call. A body that names a role other than the credential's gets `403`.
+  An approval credential sent to intake gets `401`, as the intake contract says for a wrong token.
+- `portal audit verify --expect <sha256>` checks the trail against a head kept outside the data folder. Before, someone
+  who could write that folder could change an entry, recompute every later hash and the store's head, and verify passed.
+  It still does without an anchor or a key, and the documents now say so.
+
+### Added
+
+- `PORTAL_AUDIT_KEY`: when set before the first entry, every audit entry also carries an HMAC-SHA-256 of its hash.
+  Verify, export, start and `scripts/restore.mjs` check it and name the first entry rewritten without the key. The
+  unkeyed chain is unchanged, so the demo trail's head is the same as in 0.1.0.
+- `portal reset` writes random demo credentials to `credentials.json` in the data folder, readable by its owner only.
+  `portal start` prints them, and writes them first if they are missing. They are never exported.
+- `scripts/restore.mjs` reads `PORTAL_AUDIT_EXPECT` and `PORTAL_AUDIT_KEY`.
+- A Part of six section in the README, linking the other five systems.
+- `.gitleaks.toml`, which allows the two fixed form keys in the server tests and nothing else.
+
+### Changed
+
+- `portal audit verify` prints the full head on a second line, so it can be written down. Its `--json` result has
+  `keyed` and `anchor`.
+- `POST /api/requests/:id/actions` takes `{ "action", "note" }`. A `role` is optional and must be the credential's.
+- `portal reset` also clears and rewrites `credentials.json`.
+- `npm run example` uses each role's own credential. It shows a step sent with the intake token, and one sent as another
+  role, both refused. It also shows a full rewrite of the trail passing the chain alone and failing against the head kept
+  from the export.
+- The README, the security policy and the handover documents say exactly what the audit trail catches without an anchor
+  or a key. The dashboard screenshot now comes first in the README.
+
+### Known issue
+
+- Commit 9411d05 adds tests that import `test-support/helpers.mjs`, which arrives only in the next commit, so `npm test`
+  fails at that one commit. History is not rewritten; every later commit passes.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

@@ -155,7 +155,7 @@ when the data folder is empty. \`npm run reset\` puts the demo data back.
 
 ## Deploy and roll back
 
-1. Tag the release in the repository (\`git tag v0.1.1\`).
+1. Tag the release in the repository (\`git tag v0.2.1\`).
 2. Copy the tagged folder to the server, set \`PORTAL_DATA_DIR\`,
    \`PORTAL_INTAKE_TOKEN\`, \`PORTAL_APPROVER_TOKENS\`, \`PORTAL_AUDIT_KEY\` and
    \`PORTAL_COOKIE_SECRET\`, and restart the service.
