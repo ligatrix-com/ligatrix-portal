@@ -1,0 +1,50 @@
+{
+  "name": "approvals",
+  "version": 1,
+  "description": "How a request moves from intake to a decision. Requests of 5,000.00 or more need the finance lead's approval as well as the department manager's.",
+  "initial": "submitted",
+  "roles": {
+    "requester": "Requester",
+    "operations": "Operations lead",
+    "manager": "Department manager",
+    "finance": "Finance lead"
+  },
+  "states": {
+    "submitted": { "label": "Submitted", "tone": "new", "waitsOn": "operations" },
+    "in_review": { "label": "In review", "tone": "wait", "waitsOn": "manager" },
+    "changes_requested": { "label": "Changes requested", "tone": "wait", "waitsOn": "requester" },
+    "finance_review": { "label": "Finance review", "tone": "wait", "waitsOn": "finance" },
+    "approved": { "label": "Approved", "tone": "ok", "waitsOn": "operations" },
+    "fulfilled": { "label": "Fulfilled", "tone": "ok", "terminal": true },
+    "rejected": { "label": "Rejected", "tone": "stop", "terminal": true },
+    "withdrawn": { "label": "Withdrawn", "tone": "off", "terminal": true }
+  },
+  "transitions": [
+    { "from": "submitted", "action": "triage", "label": "Send for review", "roles": ["operations"], "to": "in_review" },
+    { "from": "submitted", "action": "reject", "label": "Reject", "roles": ["operations"], "to": "rejected", "noteRequired": true },
+    { "from": "submitted", "action": "withdraw", "label": "Withdraw", "roles": ["requester"], "to": "withdrawn" },
+    {
+      "from": "in_review",
+      "action": "approve",
+      "label": "Approve",
+      "roles": ["manager"],
+      "to": "approved",
+      "when": { "amountBelow": 500000 }
+    },
+    {
+      "from": "in_review",
+      "action": "approve",
+      "label": "Approve and send to finance",
+      "roles": ["manager"],
+      "to": "finance_review",
+      "when": { "amountAtLeast": 500000 }
+    },
+    { "from": "in_review", "action": "request_changes", "label": "Ask for changes", "roles": ["manager"], "to": "changes_requested", "noteRequired": true },
+    { "from": "in_review", "action": "reject", "label": "Reject", "roles": ["manager"], "to": "rejected", "noteRequired": true },
+    { "from": "changes_requested", "action": "resubmit", "label": "Resubmit", "roles": ["requester"], "to": "submitted" },
+    { "from": "changes_requested", "action": "withdraw", "label": "Withdraw", "roles": ["requester"], "to": "withdrawn" },
+    { "from": "finance_review", "action": "approve", "label": "Approve", "roles": ["finance"], "to": "approved" },
+    { "from": "finance_review", "action": "reject", "label": "Reject", "roles": ["finance"], "to": "rejected", "noteRequired": true },
+    { "from": "approved", "action": "fulfil", "label": "Mark fulfilled", "roles": ["operations"], "to": "fulfilled" }
+  ]
+}
