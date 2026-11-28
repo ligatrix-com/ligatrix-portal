@@ -291,7 +291,7 @@ npm test
 npm run lint
 ```
 
-116 tests on `node:test`: the workflow checked for every state, role, step and amount boundary, a breadth-first walk and a
+118 tests on `node:test`: the workflow checked for every state, role, step and amount boundary, a breadth-first walk and a
 5,000-step random walk that never leave the declared moves; the audit chain against a changed, removed, swapped or
 inserted entry, a recomputed hash, a cut trail and stray fields; a full rewrite of the trail and its head, which passes
 the chain alone and fails against an anchor and against the key; the last entry cut with the head and the request set

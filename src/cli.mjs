@@ -243,6 +243,8 @@ async function tagHead({ dataDir, anchor, key, out, err }) {
     if (state.auditHeadMac !== undefined) {
       const problem = headMacProblem(state.auditHead, state.auditHeadMac, key);
       if (problem) return out(`✗ ${problem}; it is not rewritten: restore the folder from an export\n`), 1;
+      const differs = storeProblem(state, text, await loadWorkflow(WORKFLOW_PATH));
+      if (differs) return out(`✗ ${differs}; nothing written\n`), 1;
       return out(`✓ ${STORE_FILE} already carries the keyed head for entry ${state.auditHead.seq}; nothing written\n`), 0;
     }
     if (state.auditHead.seq !== chain.head.seq || state.auditHead.hash !== chain.head.hash) {

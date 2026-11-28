@@ -401,6 +401,28 @@ test("audit tag will not key a store that is not what the trail says", async () 
   assert.equal(JSON.parse(await readFile(path, "utf8")).auditHeadMac, undefined);
 });
 
+test("audit tag on a store already keyed still refuses one that is not what the trail says", async () => {
+  const data = await tempDir();
+  await cli(["reset", "--data", data], { env: KEYED });
+  const anchor = JSON.parse((await cli(["audit", "verify", "--json", "--data", data], { env: KEYED })).stdout).head.hash;
+  await editStore(data, "REQ-0005", (r) => (r.status = "approved"));
+  const tagged = await cli(["audit", "tag", "--expect", anchor, "--data", data], { env: KEYED });
+  assert.equal(tagged.code, 1);
+  assert.equal(tagged.stdout, "✗ requests.json does not match the audit trail: REQ-0005 status is approved in the store, the trail says finance_review; nothing written\n");
+});
+
+test("a field the trail never wrote is named, even one called __proto__", async () => {
+  const data = await tempDir();
+  await cli(["reset", "--data", data], { env: KEYED });
+  const path = join(data, "requests.json");
+  const text = await readFile(path, "utf8");
+  await writeFile(path, text.replace('"id": "REQ-0005",', '"id": "REQ-0005", "__proto__": {},'));
+  assert.notEqual(await readFile(path, "utf8"), text);
+  const verified = await cli(["audit", "verify", "--data", data], { env: KEYED });
+  assert.equal(verified.code, 1);
+  assert.match(verified.stdout, /REQ-0005 __proto__ is \{\} in the store, the trail records none/);
+});
+
 test("ordinary use still opens cleanly, keyed and not: submit, approve, fulfil, restart, verify and export", async () => {
   for (const auditKey of [KEYED.PORTAL_AUDIT_KEY, undefined]) {
     const data = await tempDir();

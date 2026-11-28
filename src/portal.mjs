@@ -94,13 +94,15 @@ export function project(entries, workflow) {
 }
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+// A field's own value only, never one inherited: a stored "__proto__" key is a field like any other.
+const own = (object, key) => Object.getOwnPropertyDescriptor(object, key)?.value;
 const shown = (value) => (typeof value === "string" ? value : canonicalJson(value));
 
 /** Name every field where `stored` and `replayed` differ, both ways, nested fields by their dotted path. */
 function fieldDifferences(prefix, path, stored, replayed, found) {
   if (isObject(stored) && isObject(replayed)) {
     const keys = [...Object.keys(stored), ...Object.keys(replayed).filter((k) => !Object.hasOwn(stored, k))];
-    for (const key of keys) fieldDifferences(prefix, path ? `${path}.${key}` : key, stored[key], replayed[key], found);
+    for (const key of keys) fieldDifferences(prefix, path ? `${path}.${key}` : key, own(stored, key), own(replayed, key), found);
     return;
   }
   if (canonicalJson(stored) === canonicalJson(replayed)) return;
