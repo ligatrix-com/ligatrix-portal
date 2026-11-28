@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-11-28
+
+### Security
+
+- The audit trail is now the truth for the store, with or without `PORTAL_AUDIT_KEY`. Before, someone who could write
+  the data folder could set a request to approved in `requests.json` alone, skipping the finance step: the portal
+  opened it, operations could fulfil it, and keyed `audit verify --expect` and export passed, because only the restore
+  drill replayed the trail. Now start, every command that reads the store (`audit verify`, `export`, `audit tag`) and
+  the portal's own verify replay the trail through the workflow and refuse a `requests.json` that differs from the
+  state it implies, naming the request and the field, for example « REQ-0005 status is approved in the store, the
+  trail says finance_review ». A changed amount, requester or status, a field added or removed, a request added,
+  dropped or reordered, and a changed request number or head are all refused.
+
+### Changed
+
+- The replay is `project`, the one the restore already used, and the comparison is `storeDifferences` in
+  `src/portal.mjs`, which `scripts/restore.mjs` now uses too; its refusals name the field instead of the whole request.
+- `verify` results carry `store`: whether `requests.json` matches the trail, and why not. `audit verify` prints
+  « requests.json does not match the audit trail: … » for such a difference.
+- The refusal for a keyed folder with no keyed head, as 0.2.0 wrote it, names `portal audit tag --expect <head>`.
+- The README, `SECURITY.md` and the exported handover notes say what the replay catches, and name the two rollbacks
+  that pass keyed verify and that `--expect` with the head from the latest export catches: both files deleted, and the
+  trail cut back to an export point with that export's `requests.json`.
+- `npm run example` shows a finance step skipped in `requests.json` alone being refused, and the recomputed trail edit
+  refused by the replay as well as by the head kept from the export.
+
 ## [0.2.1] - 2026-11-28
 
 ### Security
