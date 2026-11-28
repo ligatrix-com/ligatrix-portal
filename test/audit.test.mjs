@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { GENESIS, canonicalJson, entryHash, entryMac, nextEntry, openAuditLog, parseAudit, verifyAudit, verifyAuditText } from "../src/audit.mjs";
+import { GENESIS, canonicalJson, entryHash, entryMac, headMac, nextEntry, openAuditLog, parseAudit, verifyAudit, verifyAuditText } from "../src/audit.mjs";
 import { tempDir } from "../test-support/helpers.mjs";
 
 const KEY = "test-audit-key-not-a-real-one";
@@ -159,7 +159,7 @@ test("an anchor passes the untouched trail, still passes after new entries, and 
 
 test("a keyed trail names an entry rewritten without the key, a removed keyed hash and the wrong key", () => {
   const { text, head } = chain(8, { key: KEY });
-  const good = verifyAuditText(text, { key: KEY, expect: head });
+  const good = verifyAuditText(text, { key: KEY, expect: head, expectMac: headMac(head, KEY) });
   assert.deepEqual([good.ok, good.keyed], [true, true]);
   assert.equal(JSON.parse(text.split("\n")[0]).mac, entryMac(JSON.parse(text.split("\n")[0]).hash, KEY));
   assert.equal(verifyAuditText(text).ok, true, "without the key the chain is still checked; the keyed hashes are not");
@@ -178,6 +178,28 @@ test("a keyed trail names an entry rewritten without the key, a removed keyed ha
   assert.match(verifyAuditText(`${stripped.join("\n")}\n`, { key: KEY }).broken.reason, /^entry 1 \(line 1\) carries no keyed hash/);
   assert.match(verifyAuditText(text, { key: "another-key-entirely" }).broken.reason, /^entry 1 \(line 1\) does not match the audit key/);
   assert.match(verifyAuditText(editLine(text, 2, (e) => ({ ...e, mac: "zz" }))).broken.reason, /entry 3 .* keyed hash that is not 64 hex/);
+});
+
+test("with the key, the recorded head must carry its keyed hash: a cut from the end, a copied entry hash and a missing one are refused", () => {
+  const { text, head } = chain(8, { key: KEY });
+  const tag = headMac(head, KEY);
+  assert.equal(verifyAuditText(text, { key: KEY, expect: head, expectMac: tag }).ok, true);
+  // The cut: drop entry 8 and record entry 7 as the head, keeping the tag that was there.
+  const lines = text.split("\n").filter(Boolean);
+  const seventh = JSON.parse(lines[6]);
+  const cut = `${lines.slice(0, 7).join("\n")}\n`;
+  const shorter = { seq: 7, hash: seventh.hash };
+  assert.equal(verifyAuditText(cut, { key: KEY, expect: shorter }).ok, false, "a missing tag is refused");
+  assert.deepEqual(verifyAuditText(cut, { key: KEY, expect: shorter, expectMac: tag }).broken, {
+    seq: 7,
+    line: 7,
+    reason: "the head requests.json records (entry 7) does not match the audit key: the head was rewritten without that key, as when entries are cut from the end",
+  });
+  assert.match(verifyAuditText(cut, { key: KEY, expect: shorter }).broken.reason, /^the head requests\.json records \(entry 7\) carries no keyed hash/);
+  assert.equal(verifyAuditText(cut, { key: KEY, expect: shorter, expectMac: seventh.mac }).ok, false, "an entry's keyed hash cannot stand in for the head's");
+  assert.equal(verifyAuditText(cut, { key: KEY, expect: shorter, expectMac: headMac(shorter, KEY) }).ok, true, "with the key, the new head can be keyed");
+  assert.equal(verifyAuditText(cut, { expect: shorter }).ok, true, "without the key the cut is not caught");
+  assert.notEqual(headMac({ seq: 7, hash: head.hash }, KEY), tag, "the count is bound as well as the hash");
 });
 
 test("the writer keys new entries with the key, and will not extend a keyed trail without it", async () => {

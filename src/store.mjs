@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { GENESIS } from "./audit.mjs";
+import { GENESIS, headMac, isHash } from "./audit.mjs";
 
 export const STORE_FORMAT = "ligatrix-portal/1";
 export const STORE_FILE = "requests.json";
@@ -48,6 +48,7 @@ export function validateState(state) {
   if (!state.auditHead || !Number.isInteger(state.auditHead.seq) || typeof state.auditHead.hash !== "string") {
     problems.push("auditHead must be { seq, hash }");
   }
+  if (state.auditHeadMac !== undefined && !isHash(state.auditHeadMac)) problems.push("auditHeadMac must be 64 lowercase hex characters");
   if (problems.length > 0) return problems;
   const ids = new Set();
   for (const request of state.requests) {
@@ -77,6 +78,15 @@ export async function readState(dir) {
   const problems = validateState(state);
   if (problems.length > 0) throw new Error(`${join(dir, STORE_FILE)}: ${problems.join("; ")}`);
   return state;
+}
+
+/**
+ * `state` with `auditHeadMac`, the keyed hash of its head, when there is a
+ * key, and without it when there is none.
+ */
+export function withHeadMac(state, key) {
+  const { auditHeadMac: _old, ...rest } = state;
+  return key ? { ...rest, auditHeadMac: headMac(rest.auditHead, key) } : rest;
 }
 
 /** Replace the store in `dir` with `state`. */

@@ -122,7 +122,7 @@ test("the exported restore rebuilds the data and says it matches", async () => {
   assert.match(stdout, /restored 22 requests and 63 audit entries; every step replayed through the workflow; value \$39,974\.50 matches the export of 2026-11-28/);
 });
 
-test("the restore fails on a changed trail, a changed record, a forged move and a changed total", async () => {
+test("the restore fails on a changed trail, a changed record, a forged move, two different heads and a changed total", async () => {
   const tampered = await restore((dir) => editTrail(dir, (entries) => entries.map((e) => (e.seq === 10 ? { ...e, actor: "role:finance" } : e))));
   assert.equal(tampered.code, 1);
   assert.match(tampered.stderr, /audit trail: entry 10 .* was changed after it was written/);
@@ -147,9 +147,17 @@ test("the restore fails on a changed trail, a changed record, a forged move and 
     });
     const record = JSON.parse(await readFile(join(dir, "export.json"), "utf8"));
     await writeFile(join(dir, "export.json"), JSON.stringify({ ...record, auditHead: head }));
+    const state = JSON.parse(await readFile(join(dir, "requests.json"), "utf8"));
+    await writeFile(join(dir, "requests.json"), JSON.stringify({ ...state, auditHead: head }));
   });
   assert.equal(forged.code, 1);
   assert.match(forged.stderr, /entry 64 records a move the workflow does not allow/);
+
+  const heads = await restore(async (dir) => {
+    const record = JSON.parse(await readFile(join(dir, "export.json"), "utf8"));
+    await writeFile(join(dir, "export.json"), JSON.stringify({ ...record, auditHead: { seq: 62, hash: record.auditHead.hash } }));
+  });
+  assert.match(heads.stderr, /requests\.json records entry 63 as the head, export\.json entry 62/);
 
   const value = await restore(async (dir) => {
     const record = JSON.parse(await readFile(join(dir, "export.json"), "utf8"));

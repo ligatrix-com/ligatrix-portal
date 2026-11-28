@@ -8,9 +8,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openAuditLog, parseAudit, verifyAudit } from "./audit.mjs";
+import { headMacProblem, openAuditLog, parseAudit, verifyAudit } from "./audit.mjs";
 import { compile } from "./schema.mjs";
-import { AUDIT_FILE, STORE_FORMAT, createQueue, emptyState, readState, requestId, writeState } from "./store.mjs";
+import { AUDIT_FILE, STORE_FILE, STORE_FORMAT, createQueue, emptyState, readState, requestId, withHeadMac, writeState } from "./store.mjs";
 import { loadWorkflow } from "./workflow.mjs";
 
 export const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -92,8 +92,11 @@ export function project(entries, workflow) {
 
 /**
  * Open the portal on a data folder.
- * `auditKey` (from `PORTAL_AUDIT_KEY`) keys every entry: the trail must
- * already match it, and every new entry carries its keyed hash.
+ * `auditKey` (from `PORTAL_AUDIT_KEY`) keys every entry and the head the
+ * store records: the trail and that head must already match it, and every
+ * write carries their keyed hashes. A store missing, or with no keyed head,
+ * beside a keyed trail that holds entries is refused, so the keyed head is
+ * checked before the store is ever rebuilt from the trail.
  * @param {{ dataDir: string, now?: () => Date, workflowPath?: string, schemaPath?: string, auditKey?: string }} options
  */
 export async function openPortal({ dataDir, now = () => new Date(), workflowPath = WORKFLOW_PATH, schemaPath = SCHEMA_PATH, auditKey }) {
@@ -105,6 +108,21 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
   let state = await readState(dataDir);
   let recovered = 0;
 
+  if (key) {
+    const fresh = audit.head().seq === 0 && state.auditHead.seq === 0 && state.auditHeadMac === undefined && state.requests.length === 0;
+    if (fresh) {
+      // A new keyed folder: write its keyed empty head first, so even a stop
+      // during the very first write leaves a keyed head to roll forward from.
+      state = withHeadMac(emptyState(), key);
+      await writeState(dataDir, state);
+    } else if (state.auditHead.seq === 0 && state.auditHeadMac === undefined && audit.head().seq > 0) {
+      throw new Error(`${STORE_FILE} is missing or records no keyed head, but the keyed audit trail holds ${audit.head().seq} entries: restore the folder from an export`);
+    } else {
+      const problem = headMacProblem(state.auditHead, state.auditHeadMac, key);
+      if (problem) throw new Error(`${problem}: run "portal audit verify --data ${dataDir}"`);
+    }
+  }
+
   // The trail is written before the store. If a write was cut short between
   // the two, the trail is ahead: rebuild the store from it.
   if (audit.head().seq !== state.auditHead.seq || audit.head().hash !== state.auditHead.hash) {
@@ -114,8 +132,14 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
     if (!behind || state.auditHead.seq > audit.head().seq) {
       throw new Error(`the store and the audit trail disagree: run "portal audit verify --data ${dataDir}"`);
     }
+    if (audit.keyed && !key) throw new Error("this audit trail is keyed: set PORTAL_AUDIT_KEY to rebuild the store from it");
+    // A stop between the two writes leaves the trail one entry ahead, never
+    // more. With a key, nothing further is rolled forward on trust.
+    if (key && audit.head().seq - state.auditHead.seq > 1) {
+      throw new Error(`the keyed audit trail is ${audit.head().seq - state.auditHead.seq} entries ahead of ${STORE_FILE}; a stop between two writes leaves one: run "portal audit verify --data ${dataDir}"`);
+    }
     recovered = audit.head().seq - state.auditHead.seq;
-    state = project(entries, workflow);
+    state = withHeadMac(project(entries, workflow), key);
     await writeState(dataDir, state);
   }
 
@@ -131,15 +155,16 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
     const next = structuredClone(state);
     apply(next, entry);
     next.auditHead = audit.head();
+    const written = withHeadMac(next, key);
     try {
-      await writeState(dataDir, next);
+      await writeState(dataDir, written);
     } catch (error) {
       // The trail holds the change and the store does not. Stop taking
       // writes; opening the portal again rebuilds the store from the trail.
       halted = new Error(`the store could not be written (${error.message}); restart the portal to rebuild it from the audit trail`);
       throw halted;
     }
-    state = next;
+    state = written;
     return entry;
   }
 
@@ -211,9 +236,10 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
 
     /**
      * Verify the trail against the head the store recorded, the audit key
-     * the portal was opened with, and an optional anchor kept elsewhere.
+     * the portal was opened with (every entry and that head), and an
+     * optional anchor kept elsewhere.
      */
-    verify: ({ anchor } = {}) => verifyAudit(auditPath, { expect: state.auditHead, key, anchor }),
+    verify: ({ anchor } = {}) => verifyAudit(auditPath, { expect: state.auditHead, expectMac: state.auditHeadMac, key, anchor }),
 
     /** What the dashboard shows: counts by status, what waits on whom, totals. */
     summary() {

@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseAudit } from "../src/audit.mjs";
+import { GENESIS, headMac, parseAudit } from "../src/audit.mjs";
 import { openPortal, project } from "../src/portal.mjs";
+import { seed } from "../src/seed.mjs";
 import { AUDIT_FILE, STORE_FILE } from "../src/store.mjs";
 import { emptyPortal, intake, seededPortal, steppingClock, tempDir } from "../test-support/helpers.mjs";
 
@@ -135,6 +136,59 @@ test("when the store cannot be written the portal stops taking changes, and reop
   const reopened = await openPortal({ dataDir: portal.dataDir });
   assert.equal(reopened.recovered, 2);
   assert.deepEqual(reopened.list().map((r) => r.externalId), ["crm:CS-1001", "crm:CS-1002"]);
+});
+
+const KEY = "test-audit-key-not-a-real-one";
+
+test("a new keyed folder gets a keyed empty head at once, and every write keys the head it records", async () => {
+  const portal = await emptyPortal({ auditKey: KEY });
+  const empty = JSON.parse(await readFile(join(portal.dataDir, STORE_FILE), "utf8"));
+  assert.deepEqual([empty.auditHead.seq, empty.auditHeadMac], [0, headMac({ seq: 0, hash: GENESIS }, KEY)]);
+  await portal.submit(intake());
+  const state = JSON.parse(await readFile(join(portal.dataDir, STORE_FILE), "utf8"));
+  assert.equal(state.auditHeadMac, headMac(state.auditHead, KEY));
+  assert.equal((await portal.verify()).ok, true);
+  const plain = await emptyPortal();
+  await plain.submit(intake());
+  assert.equal("auditHeadMac" in JSON.parse(await readFile(join(plain.dataDir, STORE_FILE), "utf8")), false, "no key, no field");
+});
+
+test("keyed: a stop between the two writes is rolled forward; a store further behind, or missing, is refused", async () => {
+  const portal = await emptyPortal({ auditKey: KEY });
+  await portal.submit(intake());
+  const store = join(portal.dataDir, STORE_FILE);
+  const afterOne = await readFile(store, "utf8");
+  await portal.submit(intake({ externalId: "crm:CS-1002" }));
+  await writeFile(store, afterOne); // the trail holds entry 2, the store stopped at entry 1
+  await assert.rejects(openPortal({ dataDir: portal.dataDir }), /this audit trail is keyed: set PORTAL_AUDIT_KEY to rebuild the store from it/, "not without the key");
+  const reopened = await openPortal({ dataDir: portal.dataDir, auditKey: KEY });
+  assert.equal(reopened.recovered, 1);
+  assert.equal((await reopened.verify()).ok, true);
+
+  await reopened.submit(intake({ externalId: "crm:CS-1003" }));
+  await writeFile(store, afterOne);
+  await assert.rejects(openPortal({ dataDir: portal.dataDir, auditKey: KEY }), /the keyed audit trail is 2 entries ahead of requests\.json/);
+  await rm(store);
+  await assert.rejects(openPortal({ dataDir: portal.dataDir, auditKey: KEY }), /requests\.json is missing or records no keyed head, but the keyed audit trail holds 3 entries/);
+});
+
+test("keyed: the round-2 cut (last entry deleted, head and request set back) will not open", async () => {
+  const dataDir = await tempDir();
+  await seed(dataDir, { auditKey: KEY });
+  const lines = (await readFile(join(dataDir, AUDIT_FILE), "utf8")).split("\n").filter(Boolean);
+  const cut = JSON.parse(lines.pop());
+  await writeFile(join(dataDir, AUDIT_FILE), `${lines.join("\n")}\n`);
+  const last = JSON.parse(lines.at(-1));
+  const state = JSON.parse(await readFile(join(dataDir, STORE_FILE), "utf8"));
+  const request = state.requests.find((r) => r.id === cut.request);
+  Object.assign(request, { status: cut.data.from, updatedAt: request.receivedAt });
+  await writeFile(join(dataDir, STORE_FILE), JSON.stringify({ ...state, auditHead: { seq: last.seq, hash: last.hash } }));
+  await assert.rejects(openPortal({ dataDir, auditKey: KEY }), /the head requests\.json records \(entry 62\) does not match the audit key/);
+  await writeFile(join(dataDir, STORE_FILE), JSON.stringify({ ...state, auditHead: { seq: last.seq, hash: last.hash }, auditHeadMac: last.mac }));
+  await assert.rejects(openPortal({ dataDir, auditKey: KEY }), /does not match the audit key/, "entry 62's own keyed hash does not stand in for the head's");
+  const { auditHeadMac: _tag, ...untagged } = state;
+  await writeFile(join(dataDir, STORE_FILE), JSON.stringify({ ...untagged, auditHead: { seq: 0, hash: GENESIS }, requests: [], keys: {}, nextNumber: 1 }));
+  await assert.rejects(openPortal({ dataDir, auditKey: KEY }), /records no keyed head, but the keyed audit trail holds 62 entries/, "a head set back to the start");
 });
 
 test("the summary counts by status, oldest waiting first, with open value", async () => {

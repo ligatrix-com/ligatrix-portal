@@ -8,13 +8,16 @@
 //
 // The chain and the recorded head both sit in the data folder. Whoever can
 // write that folder can change an entry, recompute every hash after it with
-// `entryHash` and record the new head, and the chain alone then verifies.
-// Two checks catch that rewrite:
-// - an anchor: a head written down somewhere else earlier (`anchor`), which
-//   the trail must still pass through;
-// - a key: with `PORTAL_AUDIT_KEY` set, every entry also carries
-//   `mac`, an HMAC-SHA-256 of its hash, which nobody without the key can
-//   recompute.
+// `entryHash` and record the new head, or cut entries off the end and record
+// the new last one, and the chain alone then verifies. Two checks catch that:
+// - a key: with `PORTAL_AUDIT_KEY` set, every entry also carries `mac`, an
+//   HMAC-SHA-256 of its hash, and the store carries `auditHeadMac`, an
+//   HMAC-SHA-256 of the head it records (count and hash). Nobody without the
+//   key can recompute either, so an edit, a forge or a cut from the end made
+//   without the key is named. A whole folder put back to an older copy that
+//   was keyed at the time still matches the key: only an anchor catches that.
+// - an anchor: a head written down outside the folder earlier (`anchor`),
+//   which the trail must still pass through.
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdir, open, readFile } from "node:fs/promises";
@@ -48,6 +51,15 @@ export function entryMac(hash, key) {
   return createHmac("sha256", key).update(`ligatrix-portal-audit:${hash}`).digest("hex");
 }
 
+/**
+ * The keyed hash of the head a store records: HMAC-SHA-256 of its count and
+ * hash. Its label differs from an entry's, so an entry's `mac` can never
+ * stand in for it.
+ */
+export function headMac(head, key) {
+  return createHmac("sha256", key).update(`ligatrix-portal-head:${head.seq}:${head.hash}`).digest("hex");
+}
+
 const sameHex = (a, b) => typeof a === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 /**
@@ -64,6 +76,20 @@ export function nextEntry(head, { at, actor, action, request = null, data = {} }
 export const isHash = (value) => typeof value === "string" && HEX64.test(value);
 
 /**
+ * Why the keyed hash `mac` does not vouch for the recorded `head`, or null
+ * when it does.
+ */
+export function headMacProblem(head, mac, key) {
+  if (mac === undefined) {
+    return `the head requests.json records (entry ${head.seq}) carries no keyed hash: it was written without the audit key, or its keyed hash was removed`;
+  }
+  if (!sameHex(mac, headMac(head, key))) {
+    return `the head requests.json records (entry ${head.seq}) does not match the audit key: the head was rewritten without that key, as when entries are cut from the end`;
+  }
+  return null;
+}
+
+/**
  * Check a whole audit log.
  *
  * - `expect` is the head the store (or an export's `export.json`) recorded:
@@ -75,13 +101,16 @@ export const isHash = (value) => typeof value === "string" && HEX64.test(value);
  *   added after it are allowed; any change to that entry or one before it
  *   is refused.
  * - `key` is the audit key: every entry must then carry a `mac` that matches
- *   it, so an entry rewritten without the key is named.
+ *   it, so an entry rewritten without the key is named. With `expect` too,
+ *   `expectMac` (the store's `auditHeadMac`) must be the keyed hash of
+ *   `expect`, so a head rewritten without the key is named; a missing one is
+ *   refused.
  *
  * @param {string} text the file's contents
- * @param {{ expect?: { seq: number, hash: string }, anchor?: string, key?: string }} [options]
+ * @param {{ expect?: { seq: number, hash: string }, expectMac?: string, anchor?: string, key?: string }} [options]
  * @returns {{ ok: boolean, entries: number, head: { seq: number, hash: string }, keyed: boolean, anchor: null | { seq: number, hash: string }, broken: null | { seq: number, line: number, reason: string } }}
  */
-export function verifyAuditText(text, { expect, anchor, key } = {}) {
+export function verifyAuditText(text, { expect, expectMac, anchor, key } = {}) {
   if (anchor !== undefined && !isHash(anchor)) throw new Error("the expected head must be 64 lowercase hex characters (a full SHA-256)");
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -131,6 +160,10 @@ export function verifyAuditText(text, { expect, anchor, key } = {}) {
     }
     if (head.hash !== expect.hash) {
       return fail(head.seq, head.seq, `entry ${head.seq} is not the entry the store recorded as the last one`);
+    }
+    if (key) {
+      const problem = headMacProblem(expect, expectMac, key);
+      if (problem) return fail(expect.seq, expect.seq, problem);
     }
   }
   if (anchor !== undefined && !found) {

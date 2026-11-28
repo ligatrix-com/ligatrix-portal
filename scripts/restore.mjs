@@ -9,15 +9,16 @@
 //
 // export.json sits beside the trail, so on its own this does not catch a
 // trail and export.json rewritten together. With PORTAL_AUDIT_KEY set, every
-// entry's keyed hash is checked as well; with PORTAL_AUDIT_EXPECT set to a
-// head kept elsewhere, the trail must pass through it.
+// entry's keyed hash and the keyed head in requests.json are checked as well,
+// and the restored store is keyed; with PORTAL_AUDIT_EXPECT set to a head kept
+// elsewhere, the trail must pass through it.
 
 import { readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { verifyAuditText } from "../src/audit.mjs";
 import { cents } from "../src/format.mjs";
 import { WORKFLOW_PATH, openPortal, project } from "../src/portal.mjs";
-import { AUDIT_FILE, STORE_FILE, validateState, writeFileAtomic } from "../src/store.mjs";
+import { AUDIT_FILE, STORE_FILE, validateState, withHeadMac, writeFileAtomic } from "../src/store.mjs";
 import { loadWorkflow } from "../src/workflow.mjs";
 
 const [from, to = "var/restore"] = process.argv.slice(2);
@@ -51,7 +52,10 @@ try {
 
   const storeProblems = validateState(stored);
   if (storeProblems.length > 0) throw new Error(`requests.json: ${storeProblems.join("; ")}`);
-  const chain = verifyAuditText(trail, { expect: recorded.auditHead, key: auditKey, anchor });
+  if (stored.auditHead.seq !== recorded.auditHead?.seq || stored.auditHead.hash !== recorded.auditHead?.hash) {
+    throw new Error(`requests.json records entry ${stored.auditHead.seq} as the head, export.json entry ${recorded.auditHead?.seq}`);
+  }
+  const chain = verifyAuditText(trail, { expect: recorded.auditHead, expectMac: stored.auditHeadMac, key: auditKey, anchor });
   if (!chain.ok) throw new Error(`audit trail: ${chain.broken.reason}`);
 
   const workflow = await loadWorkflow(WORKFLOW_PATH);
@@ -66,7 +70,7 @@ try {
   const existing = await readdir(dataDir).catch(() => []);
   if (existing.includes(STORE_FILE) || existing.includes(AUDIT_FILE)) throw new Error(`${to} already holds portal data; restore into an empty folder`);
   await writeFileAtomic(join(dataDir, AUDIT_FILE), trail);
-  await writeFileAtomic(join(dataDir, STORE_FILE), `${JSON.stringify(rebuilt, null, 2)}\n`);
+  await writeFileAtomic(join(dataDir, STORE_FILE), `${JSON.stringify(withHeadMac(rebuilt, auditKey), null, 2)}\n`);
 
   // Open the restored folder the way the portal will, and check it once more.
   const portal = await openPortal({ dataDir, auditKey });
