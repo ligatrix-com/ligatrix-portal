@@ -335,7 +335,7 @@ the chain and the head, and names the first entry that does not match.
 
 An edited, removed, reordered or added entry is named. The store can always be
 rebuilt from the trail. Someone who can rewrite every later entry and the
-store can still forge a history or cut its end. A key kept off the server
+store can still forge a history or cut its end. A key kept outside the data folder
 (\`PORTAL_AUDIT_KEY\`) catches that, and each export's head is kept elsewhere
 too, because only that head catches an older copy of the folder put back.
 `,
