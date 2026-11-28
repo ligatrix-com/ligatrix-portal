@@ -79,10 +79,10 @@ and these checks alone then pass. Two options catch that:
                       latest export's auditHead, a ticket, a second system).
                       Some entry must still carry exactly that hash; entries
                       added after it are fine, and any change to it or before
-                      it fails. Only this catches the whole folder put back to
-                      an older copy that was keyed at the time, both files
-                      deleted, and the trail cut back to an export point with
-                      that export's requests.json put back beside it.
+                      it fails. Only this catches a rollback the key cannot
+                      see: the whole folder put back to an older copy keyed at
+                      the time, both files deleted, or the trail cut back to an
+                      export point with that export's requests.json.
 
 tag writes the store's keyed head once, for a keyed trail whose store has
 none (written by 0.2.0, or lost): the trail must match the key and pass

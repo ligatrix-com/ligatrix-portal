@@ -96,7 +96,9 @@ append-only trail, and \`requests.json\`, the current state of every request
 with the last audit entry it reflects. Every change is appended to the trail
 first and then written to the store, one at a time. The store is a projection
 of the trail: replaying the trail through the workflow rebuilds it exactly,
-which is what the restore does. Amounts are integer cents.
+which is what the restore does, and what the portal does each time it opens,
+verifies or exports: a \`requests.json\` that differs from what the trail says
+is refused, naming the request and the field. Amounts are integer cents.
 
 ## Integrations
 
@@ -127,14 +129,18 @@ The portal holds no card or bank details.
 - One process writes at a time: the queue that orders writes lives inside that
   process, so the portal must not run as several copies on one data folder.
 - On its own, the audit chain catches an entry changed by hand, a removed or
-  inserted entry, and a trail cut short while the store's head is left alone.
-  Someone who can write the data folder can still rewrite an entry and
-  recompute every later hash, or cut entries off the end, and write the
-  matching head, and the chain alone then verifies. \`PORTAL_AUDIT_KEY\`, set
-  from the first entry, keys every entry and the store's head, so that edit,
-  forge or cut made without the key is caught. Only \`portal audit verify
-  --expect <head>\`, with the head from the latest export kept outside the data
-  folder, catches the whole folder put back to an older keyed copy.
+  inserted entry, a step the workflow does not allow, and a trail cut short
+  while the store's head is left alone. A request changed in
+  \`requests.json\` alone is refused, with or without the key. Someone who can
+  write the data folder can still rewrite an entry, keeping every step one the
+  workflow allows, recompute every later hash, or cut entries off the end, and
+  write a matching store and head, and the chain alone then verifies.
+  \`PORTAL_AUDIT_KEY\`, set from the first entry, keys every entry and the
+  store's head, so that edit, forge or cut made without the key is caught.
+  Only \`portal audit verify --expect <head>\`, with the head from the latest
+  export kept outside the data folder, catches the whole folder put back to an
+  older keyed copy, both files deleted, or the trail cut back to an export
+  point with that export's \`requests.json\`.
 - The demo sign-in is a role picker. In production it sits behind the
   company's own sign-in.
 `;
