@@ -1,0 +1,15 @@
+# gitleaks configuration: the default rules, plus two known test values.
+#
+# test/server.test.mjs posts the request form with the form keys
+# 0123456789abcdef and 0123456789abcdee, sixteen hex digits that the
+# generic-api-key rule takes for a key. They are fixed test values, not
+# secrets. Only those two values, in that file, are allowed.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fixed form keys in the server tests"
+condition = "AND"
+paths = ['''^test/server\.test\.mjs$''']
+regexes = ['''^0123456789abcde[ef]$''']
