@@ -1,0 +1,11 @@
+{
+  "externalId": "crm:CS-88471",
+  "source": "crm",
+  "type": "refund",
+  "title": "Refund two damaged cartons on order SO-40218",
+  "details": "Customer photos attached in the CRM case. Carrier damage, signed for as received.",
+  "requester": { "role": "Customer service lead", "email": "customer.service.lead@corvane.example" },
+  "amountCents": 31840,
+  "currency": "USD",
+  "occurredAt": "2026-11-28T08:40:00Z"
+}

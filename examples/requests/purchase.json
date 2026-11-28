@@ -1,0 +1,11 @@
+{
+  "externalId": "purchasing:PO-2245",
+  "source": "purchasing",
+  "type": "purchase",
+  "title": "Pallet racking for the new cold-store aisle",
+  "details": "Six bays, quoted by two suppliers; the lower quote is attached to the purchase order.",
+  "requester": { "role": "Warehouse manager", "email": "warehouse.manager@corvane.example" },
+  "amountCents": 785000,
+  "currency": "USD",
+  "occurredAt": "2026-11-28T08:55:00Z"
+}
