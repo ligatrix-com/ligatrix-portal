@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="868" viewBox="0 0 1200 868" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1016" viewBox="0 0 1200 1016" role="img" aria-labelledby="title desc">
   <title id="title">An operations portal and the run that proves it</title>
-  <desc id="desc">Left: what the portal does, from intake to export. Right: the output of npm run example, taking requests in, refusing a step sent with the intake token or as another role, approving one through finance with each role's credential, refusing a changed entry, and catching a full rewrite of the trail with the head kept from the export.</desc>
+  <desc id="desc">Left: what the portal does, from intake to export. Right: the output of npm run example, taking requests in, refusing a step sent with the intake token or as another role, approving one through finance with each role's credential, refusing a finance step skipped in requests.json alone, refusing a changed entry, and refusing a full rewrite of the trail by replaying it through the workflow and with the head kept from the export.</desc>
   <style>
     .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
@@ -16,10 +16,10 @@
     .dim { fill: #7f8fa8; }
     .w { fill: #ffffff; font-weight: 600; }
   </style>
-  <rect width="1200" height="868" fill="#f6f9fc"/>
+  <rect width="1200" height="1016" fill="#f6f9fc"/>
 
   <!-- the portal -->
-  <rect x="32" y="32" width="512" height="804" rx="12" fill="#ffffff" stroke="#e3e8ee"/>
+  <rect x="32" y="32" width="512" height="952" rx="12" fill="#ffffff" stroke="#e3e8ee"/>
   <text x="60" y="72" class="sans h">What the portal does</text>
   <text x="60" y="94" class="sans note">One Node.js process, no packages to install.</text>
   <line x1="60" y1="114" x2="516" y2="114" stroke="#e3e8ee"/>
@@ -33,9 +33,9 @@
     <text x="84" y="346" class="file">GET /</text>
     <text x="84" y="386" class="file">GET /requests/:id</text>
     <text x="84" y="426" class="key">portal audit verify</text>
-    <text x="104" y="452" class="file">--expect &lt;head&gt;</text>
-    <text x="84" y="518" class="key">portal export</text>
-    <text x="84" y="558" class="file">npm run reset</text>
+    <text x="104" y="518" class="file">--expect &lt;head&gt;</text>
+    <text x="84" y="584" class="key">portal export</text>
+    <text x="84" y="624" class="file">npm run reset</text>
   </g>
   <g class="sans note">
     <text x="300" y="160">intake token: send in, nothing else</text>
@@ -45,18 +45,21 @@
     <text x="300" y="306">every step, chained by SHA-256</text>
     <text x="300" y="346">the dashboard, built on the server</text>
     <text x="300" y="386">the request, its next step</text>
-    <text x="300" y="426">names an entry changed by hand</text>
-    <text x="300" y="452">a full rewrite, from a head kept</text>
-    <text x="300" y="478">outside the data folder</text>
-    <text x="300" y="518">code, data, docs, restore drill</text>
-    <text x="300" y="558">the demo data, new credentials</text>
+    <text x="300" y="426">names an entry changed by hand,</text>
+    <text x="300" y="452">and a store the trail does not</text>
+    <text x="300" y="478">match, with or without the key</text>
+    <text x="300" y="518">a rollback or a rewrite, from a</text>
+    <text x="300" y="544">head kept outside the data folder</text>
+    <text x="300" y="584">code, data, docs, restore drill</text>
+    <text x="300" y="624">the demo data, new credentials</text>
   </g>
-  <text x="60" y="776" class="sans note">Requests come in from other systems or the form,</text>
-  <text x="60" y="798" class="sans note">move only along the approvals the data allows, and</text>
-  <text x="60" y="820" class="sans note">leave a trail a head kept elsewhere can check.</text>
+  <text x="60" y="892" class="sans note">Requests come in from other systems or the form,</text>
+  <text x="60" y="914" class="sans note">move only along the approvals the data allows, and</text>
+  <text x="60" y="936" class="sans note">leave a trail the store must match, which a head</text>
+  <text x="60" y="958" class="sans note">kept elsewhere can check.</text>
 
   <!-- the run -->
-  <rect x="576" y="32" width="592" height="804" rx="12" fill="#0a2540"/>
+  <rect x="576" y="32" width="592" height="952" rx="12" fill="#0a2540"/>
   <circle cx="604" cy="58" r="5" fill="#3c5172"/>
   <circle cx="622" cy="58" r="5" fill="#3c5172"/>
   <circle cx="640" cy="58" r="5" fill="#3c5172"/>
@@ -66,26 +69,31 @@
     <text x="604" y="162"><tspan class="p">$ </tspan><tspan class="w">POST /api/requests</tspan>&#160;&#160;refund.json, sent again</text>
     <text x="604" y="184"><tspan class="ok">200</tspan> REQ-0023 duplicate: nothing written</text>
     <text x="604" y="220"><tspan class="p">$ </tspan><tspan class="w">approve</tspan> REQ-0024 with the intake token</text>
-    <text x="604" y="242"><tspan class="bad">403</tspan> the intake token can only send requests in; reads and steps</text>
-    <text x="604" y="264">need a role's credential</text>
+    <text x="604" y="242"><tspan class="bad">403</tspan> the intake token can only send requests in; reads and steps need</text>
+    <text x="604" y="264">a role's credential</text>
     <text x="604" y="300"><tspan class="p">$ </tspan><tspan class="w">approve</tspan> REQ-0024 as finance, with the manager's credential</text>
     <text x="604" y="322"><tspan class="bad">403</tspan> this credential acts as manager only, not as finance</text>
     <text x="604" y="358"><tspan class="p">$ </tspan><tspan class="w">approve</tspan> REQ-0024 with the finance lead's credential</text>
     <text x="604" y="380"><tspan class="ok">200</tspan> finance_review → approved, written as api:finance</text>
-    <text x="604" y="416" class="dim"># Now skip the finance step in the trail, as a quiet edit would.</text>
+    <text x="604" y="416" class="dim"># Now skip a finance step in requests.json alone.</text>
     <text x="604" y="452"><tspan class="p">$ </tspan><tspan class="w">portal audit verify</tspan></text>
-    <text x="604" y="474"><tspan class="bad">✗</tspan> Audit trail broken at entry 67: entry 67 (line 67) was changed</text>
-    <text x="604" y="496">after it was written: its hash does not match its contents</text>
-    <text x="604" y="532" class="dim"># Now finish that edit: recompute every later hash and the head.</text>
+    <text x="604" y="474"><tspan class="bad">✗</tspan> requests.json does not match the audit trail: REQ-0005 status is</text>
+    <text x="604" y="496">approved in the store, the trail says finance_review</text>
+    <text x="604" y="532" class="dim"># Now skip the finance step in the trail instead.</text>
     <text x="604" y="568"><tspan class="p">$ </tspan><tspan class="w">portal audit verify</tspan></text>
-    <text x="604" y="590"><tspan class="ok">✓</tspan> Audit trail verified: 68 entries, chained by SHA-256</text>
-    <text x="604" y="626" class="dim"># The head kept from the export catches the full rewrite:</text>
-    <text x="604" y="662"><tspan class="p">$ </tspan><tspan class="w">portal audit verify</tspan> --expect</text>
-    <text x="604" y="684">30a3a620388188c6ef646e11a97a32ebc13020b6e1420b02ab5e2207f3f62699</text>
-    <text x="604" y="706"><tspan class="bad">✗</tspan> Audit trail broken at entry 68: no entry carries the expected</text>
-    <text x="604" y="728">head 30a3a6203881…: the trail was rewritten at or before the</text>
-    <text x="604" y="750">entry that head was taken from</text>
-    <text x="604" y="786"><tspan class="ok">Every step did what it should.</tspan></text>
+    <text x="604" y="590"><tspan class="bad">✗</tspan> Audit trail broken at entry 67: entry 67 (line 67) was changed</text>
+    <text x="604" y="612">after it was written: its hash does not match its contents</text>
+    <text x="604" y="648" class="dim"># Now finish that edit: recompute every later hash and the head.</text>
+    <text x="604" y="684"><tspan class="p">$ </tspan><tspan class="w">portal audit verify</tspan></text>
+    <text x="604" y="706"><tspan class="bad">✗</tspan> the audit trail does not replay through the workflow: entry 67</text>
+    <text x="604" y="728">records a move the workflow does not allow: in_review → approved</text>
+    <text x="604" y="764" class="dim"># The head kept from the export catches the rewrite too:</text>
+    <text x="604" y="800"><tspan class="p">$ </tspan><tspan class="w">portal audit verify</tspan> --expect</text>
+    <text x="604" y="822">30a3a620388188c6ef646e11a97a32ebc13020b6e1420b02ab5e2207f3f62699</text>
+    <text x="604" y="844"><tspan class="bad">✗</tspan> Audit trail broken at entry 68: no entry carries the expected head</text>
+    <text x="604" y="866">30a3a6203881…: the trail was rewritten at or before the entry that</text>
+    <text x="604" y="888">head was taken from</text>
+    <text x="604" y="924"><tspan class="ok">Every step did what it should.</tspan></text>
   </g>
-  <text x="604" y="820" class="sans" font-size="13.5" fill="#7f8fa8">Output of npm run example, a few steps left out. CI runs it on every push.</text>
+  <text x="604" y="958" class="sans" font-size="13.5" fill="#7f8fa8">Output of npm run example, a few steps left out. CI runs it on every push.</text>
 </svg>

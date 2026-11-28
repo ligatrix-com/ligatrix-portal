@@ -129,7 +129,7 @@ try {
   print(restore.stdout);
   if (!restore.stdout.includes("matches the export")) fail("the restore did not match the export");
 
-  print("\n# Now skip a finance step in requests.json alone, as a quiet edit would.\n");
+  print("\n# Now skip a finance step in requests.json alone.\n");
   const storePath = join(data, "requests.json");
   const storeText = await readFile(storePath, "utf8");
   const edited = JSON.parse(storeText);
