@@ -2,17 +2,29 @@
 //
 // Each entry carries the SHA-256 of the entry before it (`prev`) and its own
 // SHA-256 over every other field (`hash`), so changing, removing or
-// reordering any entry breaks the chain at that entry. Cutting entries off
-// the end leaves a valid chain, so the store also records the head (the
-// count and the last hash) and `verifyAudit` compares the two.
+// reordering one entry by hand breaks the chain at that entry. Cutting
+// entries off the end leaves a valid chain, so the store also records the
+// head (the count and the last hash) and `verifyAudit` compares the two.
+//
+// The chain and the recorded head both sit in the data folder. Whoever can
+// write that folder can change an entry, recompute every hash after it with
+// `entryHash` and record the new head, and the chain alone then verifies.
+// Two checks catch that rewrite:
+// - an anchor: a head written down somewhere else earlier (`anchor`), which
+//   the trail must still pass through;
+// - a key: with `PORTAL_AUDIT_KEY` set, every entry also carries
+//   `mac`, an HMAC-SHA-256 of its hash, which nobody without the key can
+//   recompute.
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdir, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export const GENESIS = "0".repeat(64);
 const HEX64 = /^[0-9a-f]{64}$/;
 const FIELDS = ["seq", "at", "actor", "action", "request", "data", "prev"];
+// Fields an entry may carry beside those the hash covers.
+const OUTSIDE = ["hash", "mac"];
 
 /** JSON with object keys sorted at every level, so the same entry always hashes the same. */
 export function canonicalJson(value) {
@@ -31,28 +43,52 @@ export function entryHash(entry) {
   return sha256(canonicalJson(body));
 }
 
-/** Build the next entry of a chain whose head is `head` ({ seq, hash }). */
-export function nextEntry(head, { at, actor, action, request = null, data = {} }) {
-  const entry = { seq: head.seq + 1, at, actor, action, request, data, prev: head.hash };
-  return { ...entry, hash: entryHash(entry) };
+/** The keyed hash of an entry: HMAC-SHA-256 of its hash, with the audit key. */
+export function entryMac(hash, key) {
+  return createHmac("sha256", key).update(`ligatrix-portal-audit:${hash}`).digest("hex");
 }
+
+const sameHex = (a, b) => typeof a === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/**
+ * Build the next entry of a chain whose head is `head` ({ seq, hash }).
+ * With a `key`, the entry also carries its keyed hash in `mac`.
+ */
+export function nextEntry(head, { at, actor, action, request = null, data = {} }, { key } = {}) {
+  const entry = { seq: head.seq + 1, at, actor, action, request, data, prev: head.hash };
+  const hash = entryHash(entry);
+  return key ? { ...entry, hash, mac: entryMac(hash, key) } : { ...entry, hash };
+}
+
+/** A 64-character lowercase hex value, as an anchor must be. */
+export const isHash = (value) => typeof value === "string" && HEX64.test(value);
 
 /**
  * Check a whole audit log.
  *
- * `expect` is the head recorded elsewhere (the store, or an export's
- * `export.json`): with it, a log cut short, or one that runs past what was
- * recorded, is named too.
+ * - `expect` is the head the store (or an export's `export.json`) recorded:
+ *   with it, a log cut short, or one that runs past what was recorded, is
+ *   named too. It sits beside the log, so it does not catch a full rewrite.
+ * - `anchor` is a head kept outside the data folder (64 hex characters):
+ *   some entry of the log must carry exactly that hash, so the log still
+ *   passes through the point where the anchor was written down. Entries
+ *   added after it are allowed; any change to that entry or one before it
+ *   is refused.
+ * - `key` is the audit key: every entry must then carry a `mac` that matches
+ *   it, so an entry rewritten without the key is named.
  *
  * @param {string} text the file's contents
- * @param {{ expect?: { seq: number, hash: string } }} [options]
- * @returns {{ ok: boolean, entries: number, head: { seq: number, hash: string }, broken: null | { seq: number, line: number, reason: string } }}
+ * @param {{ expect?: { seq: number, hash: string }, anchor?: string, key?: string }} [options]
+ * @returns {{ ok: boolean, entries: number, head: { seq: number, hash: string }, keyed: boolean, anchor: null | { seq: number, hash: string }, broken: null | { seq: number, line: number, reason: string } }}
  */
-export function verifyAuditText(text, { expect } = {}) {
+export function verifyAuditText(text, { expect, anchor, key } = {}) {
+  if (anchor !== undefined && !isHash(anchor)) throw new Error("the expected head must be 64 lowercase hex characters (a full SHA-256)");
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
   let head = { seq: 0, hash: GENESIS };
-  const fail = (seq, line, reason) => ({ ok: false, entries: head.seq, head, broken: { seq, line, reason } });
+  let found = anchor === GENESIS ? { seq: 0, hash: GENESIS } : null;
+  const keyed = Boolean(key);
+  const fail = (seq, line, reason) => ({ ok: false, entries: head.seq, head, keyed, anchor: found, broken: { seq, line, reason } });
 
   for (let i = 0; i < lines.length; i++) {
     const line = i + 1;
@@ -71,9 +107,19 @@ export function verifyAuditText(text, { expect } = {}) {
     if (typeof entry.hash !== "string" || !HEX64.test(entry.hash) || entry.hash !== entryHash(entry)) {
       return fail(seq, line, `entry ${seq} (line ${line}) was changed after it was written: its hash does not match its contents`);
     }
-    const extra = Object.keys(entry).filter((k) => k !== "hash" && !FIELDS.includes(k));
+    const extra = Object.keys(entry).filter((k) => !OUTSIDE.includes(k) && !FIELDS.includes(k));
     if (extra.length > 0) return fail(seq, line, `entry ${seq} (line ${line}) has fields outside the hash: ${extra.join(", ")}`);
+    if (entry.mac !== undefined && !isHash(entry.mac)) return fail(seq, line, `entry ${seq} (line ${line}) carries a keyed hash that is not 64 hex characters`);
+    if (key) {
+      if (entry.mac === undefined) {
+        return fail(seq, line, `entry ${seq} (line ${line}) carries no keyed hash: it was written without the audit key, or its keyed hash was removed`);
+      }
+      if (!sameHex(entry.mac, entryMac(entry.hash, key))) {
+        return fail(seq, line, `entry ${seq} (line ${line}) does not match the audit key: it was written or rewritten without that key`);
+      }
+    }
     head = { seq: entry.seq, hash: entry.hash };
+    if (anchor !== undefined && !found && entry.hash === anchor) found = { ...head };
   }
 
   if (expect) {
@@ -87,7 +133,10 @@ export function verifyAuditText(text, { expect } = {}) {
       return fail(head.seq, head.seq, `entry ${head.seq} is not the entry the store recorded as the last one`);
     }
   }
-  return { ok: true, entries: head.seq, head, broken: null };
+  if (anchor !== undefined && !found) {
+    return fail(head.seq, head.seq, `no entry carries the expected head ${anchor.slice(0, 12)}…: the trail was rewritten at or before the entry that head was taken from`);
+  }
+  return { ok: true, entries: head.seq, head, keyed, anchor: found, broken: null };
 }
 
 /** Check the audit log at `path`; a missing file is an empty log. */
@@ -108,21 +157,42 @@ export function parseAudit(text) {
   return text.split("\n").filter((line) => line !== "").map((line) => JSON.parse(line));
 }
 
+/** Whether a log's first entry carries a keyed hash. */
+export function isKeyed(text) {
+  const first = text.split("\n", 1)[0];
+  try {
+    return first !== "" && JSON.parse(first)?.mac !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * An append-only writer. `append` writes one line and flushes it to disk
  * before it resolves. Callers serialise appends (the portal does, through one
  * queue), so the head it starts from is always the last line written.
+ *
+ * With a `key`, the whole log must already match it and every new entry
+ * carries its keyed hash. Without one, a keyed log can be read but not
+ * written, so it never gains entries the key does not cover.
  */
-export async function openAuditLog(path) {
+export async function openAuditLog(path, { key } = {}) {
   await mkdir(dirname(path), { recursive: true });
-  const existing = await verifyAudit(path);
+  const text = await readFile(path, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const existing = verifyAuditText(text, { key });
   if (!existing.ok) throw new Error(`audit trail ${path} is broken: ${existing.broken.reason}`);
+  const keyed = Boolean(key) || isKeyed(text);
   let head = existing.head;
   return {
     path,
+    keyed,
     head: () => ({ ...head }),
     async append(event) {
-      const entry = nextEntry(head, event);
+      if (keyed && !key) throw new Error("this audit trail is keyed: set PORTAL_AUDIT_KEY to write to it");
+      const entry = nextEntry(head, event, { key });
       const handle = await open(path, "a");
       try {
         await handle.write(`${JSON.stringify(entry)}\n`);
