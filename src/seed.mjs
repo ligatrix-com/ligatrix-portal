@@ -4,6 +4,7 @@
 
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { CREDENTIALS_FILE, writeDemoCredentials } from "./credentials.mjs";
 import { openPortal } from "./portal.mjs";
 import { AUDIT_FILE, STORE_FILE } from "./store.mjs";
 
@@ -90,10 +91,11 @@ export function seedBody([source, number, type, title, requester, amountCents, d
 /**
  * Write the demo data into an empty data folder: every request, and every
  * step it has taken, through the same portal code a person or system uses.
+ * With an `auditKey`, every audit entry is keyed with it.
  */
-export async function seed(dataDir) {
+export async function seed(dataDir, { auditKey } = {}) {
   let clock = START;
-  const portal = await openPortal({ dataDir, now: () => new Date(clock) });
+  const portal = await openPortal({ dataDir, now: () => new Date(clock), auditKey });
   if (portal.snapshot().requests.length > 0) throw new Error(`${dataDir} already holds requests; use reset to start again`);
   const rows = SEED_REQUESTS.map((row) => ({ row, at: START + row[6] * DAY + HOUR }));
   // Intake and steps are written in time order, as they would have happened.
@@ -126,11 +128,17 @@ export async function seed(dataDir) {
 
 /** Remove the portal's own files from a data folder, and nothing else. */
 export async function clear(dataDir) {
-  for (const name of [STORE_FILE, AUDIT_FILE]) await rm(join(dataDir, name), { force: true });
+  for (const name of [STORE_FILE, AUDIT_FILE, CREDENTIALS_FILE]) await rm(join(dataDir, name), { force: true });
 }
 
-/** Clear the data folder and seed it again. */
-export async function reset(dataDir) {
+/**
+ * Clear the data folder, seed it again and write new demo credentials: an
+ * intake token and one approval credential per role, random on every reset.
+ * @returns {Promise<{ state: object, credentials: object }>}
+ */
+export async function reset(dataDir, { auditKey, roles } = {}) {
   await clear(dataDir);
-  return seed(dataDir);
+  const state = await seed(dataDir, { auditKey });
+  const credentials = await writeDemoCredentials(dataDir, roles);
+  return { state, credentials };
 }

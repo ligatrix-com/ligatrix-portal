@@ -2,10 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
-import { TOKEN, emptyPortal, formToken, intake, postIntake, seededPortal, signIn, startServer } from "../test-support/helpers.mjs";
+import { APPROVERS, TOKEN, asRole, emptyPortal, formToken, intake, postAction, postIntake, seededPortal, signIn, startServer } from "../test-support/helpers.mjs";
 
 const json = async (res) => ({ status: res.status, body: await res.json() });
 const auth = { Authorization: `Bearer ${TOKEN}` };
+const ROLES = Object.keys(APPROVERS);
 const form = (fields) => ({ "Content-Type": "application/x-www-form-urlencoded", body: new URLSearchParams(fields) });
 async function postForm(url, path, cookie, fields) {
   const { body, ...headers } = form(fields);
@@ -67,31 +68,79 @@ test("intake: a body over 64 KB is refused with 413", async () => {
   assert.equal(status, 413);
 });
 
-test("API: list, read and move requests; 409 for a refused move, 404 for an unknown one", async () => {
-  const url = await startServer(await seededPortal());
-  const list = await json(await fetch(`${url}/api/requests?status=finance_review`, { headers: auth }));
+test("API: list, read and move requests with a role's credential; 409 for a refused move, 404 for an unknown one", async () => {
+  const portal = await seededPortal();
+  const url = await startServer(portal);
+  const list = await json(await fetch(`${url}/api/requests?status=finance_review`, { headers: asRole("finance") }));
   assert.deepEqual(list.body.requests.map((r) => r.status), ["finance_review", "finance_review"]);
   const id = list.body.requests[0].id;
-  const one = await json(await fetch(`${url}/api/requests/${id}`, { headers: auth }));
+  const one = await json(await fetch(`${url}/api/requests/${id}`, { headers: asRole("operations") }));
   assert.deepEqual(one.body.actions, [
     { action: "approve", role: "finance", to: "approved" },
     { action: "reject", role: "finance", to: "rejected" },
   ]);
-  const move = (body) => fetch(`${url}/api/requests/${id}/actions`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const refused = await json(await move({ action: "approve", role: "manager" }));
-  assert.equal(refused.status, 409);
-  assert.match(refused.body.errors[0].message, /Department manager cannot "approve" a request that is waiting for finance|cannot "approve"/);
+  const refused = await json(await postAction(url, id, { action: "approve" }, "manager"));
+  assert.equal(refused.status, 409, "the manager's credential acts as the manager, whom the workflow refuses here");
+  assert.match(refused.body.errors[0].message, /cannot "approve"/);
   assert.deepEqual(refused.body.allowed, []);
-  assert.deepEqual((await json(await move({ action: "approve" }))).body.errors, [{ path: "/role", message: "is required" }]);
-  const done = await json(await move({ action: "approve", role: "finance", note: "Budget confirmed" }));
-  assert.equal(done.status, 200);
+  assert.deepEqual((await json(await postAction(url, id, {}, "finance"))).body.errors, [{ path: "/action", message: "is required" }]);
+  assert.deepEqual((await json(await postAction(url, id, { action: "approve", role: 7 }, "finance"))).body.errors, [{ path: "/role", message: "must be a string" }]);
+  const done = await json(await postAction(url, id, { action: "approve", note: "Budget confirmed" }, "finance"));
+  assert.equal(done.status, 200, "the role is the credential's, so the body need not name it");
   assert.equal(done.body.request.status, "approved");
   assert.equal(done.body.entry, 64);
-  assert.equal((await fetch(`${url}/api/requests/REQ-9999`, { headers: auth })).status, 404);
+  const [entry] = await portal.entries({ limit: 1 });
+  assert.deepEqual([entry.actor, entry.data.role], ["api:finance", "finance"]);
+  assert.equal((await fetch(`${url}/api/requests/REQ-9999`, { headers: asRole("finance") })).status, 404);
   assert.equal((await fetch(`${url}/api/requests`, { headers: {} })).status, 401);
-  assert.equal((await fetch(`${url}/api/nothing`, { headers: auth })).status, 404);
-  const verify = await json(await fetch(`${url}/api/audit/verify`, { headers: auth }));
+  assert.equal((await fetch(`${url}/api/requests`, { headers: asRole(null, { token: "test-finance-credentialx" }) })).status, 401);
+  assert.equal((await fetch(`${url}/api/nothing`, { headers: asRole("finance") })).status, 404);
+  const verify = await json(await fetch(`${url}/api/audit/verify`, { headers: asRole("manager") }));
   assert.deepEqual([verify.body.ok, verify.body.entries], [true, 64]);
+});
+
+test("API: the intake token sends requests in and nothing else: 403 on every read and every step", async () => {
+  const portal = await seededPortal();
+  const url = await startServer(portal);
+  const id = portal.list({ status: "finance_review" })[0].id;
+  for (const body of [{ action: "approve", role: "finance" }, { action: "approve", role: "manager" }, { action: "approve" }]) {
+    const res = await json(await postAction(url, id, body, { token: TOKEN }));
+    assert.equal(res.status, 403, JSON.stringify(body));
+    assert.match(res.body.errors[0].message, /the intake token can only send requests in/);
+  }
+  for (const path of ["/api/requests", `/api/requests/${id}`, "/api/audit/verify"]) {
+    assert.equal((await fetch(`${url}${path}`, { headers: auth })).status, 403, path);
+  }
+  assert.equal(portal.get(id).status, "finance_review", "the request did not move");
+  assert.equal(portal.summary().auditEntries, 63, "nothing was written to the audit trail");
+});
+
+test("API: each role's credential acts as that role only: all 12 other-role steps are refused with 403", async () => {
+  const portal = await seededPortal();
+  const url = await startServer(portal);
+  const id = portal.list({ status: "finance_review" })[0].id;
+  let refused = 0;
+  for (const holder of ROLES) {
+    for (const other of ROLES.filter((r) => r !== holder)) {
+      const res = await json(await postAction(url, id, { action: "approve", role: other, note: "x" }, holder));
+      assert.equal(res.status, 403, `${holder} acting as ${other}`);
+      assert.equal(res.body.errors[0].message, `this credential acts as ${holder} only, not as ${other}`);
+      refused += 1;
+    }
+  }
+  assert.equal(refused, ROLES.length * (ROLES.length - 1));
+  assert.equal(refused, 12);
+  assert.equal(portal.get(id).status, "finance_review");
+  assert.equal(portal.summary().auditEntries, 63, "no refused step was written");
+  // Naming its own role is allowed.
+  assert.equal((await postAction(url, id, { action: "approve", role: "finance" }, "finance")).status, 200);
+});
+
+test("API: an approval credential is a wrong token for intake, so intake answers 401 as the contract says", async () => {
+  const portal = await emptyPortal();
+  const url = await startServer(portal);
+  for (const role of ROLES) assert.equal((await postIntake(url, intake(), { token: APPROVERS[role] })).status, 401, role);
+  assert.equal(portal.snapshot().requests.length, 0);
 });
 
 test("pages: signed out, every page sends you to sign in and back", async () => {

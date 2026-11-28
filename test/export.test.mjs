@@ -167,3 +167,18 @@ test("the export refuses a used folder, a folder inside the code, and a broken t
   await writeFile(broken.auditPath, '{"seq":1}\n');
   await assert.rejects(exportHandover({ portal: broken, out: join(await tempDir(), "x") }), /the audit trail is broken, so nothing was exported/);
 });
+
+test("the package never carries the demo credentials", async () => {
+  const dataDir = await tempDir();
+  const { openPortal } = await import("../src/portal.mjs");
+  const { reset } = await import("../src/seed.mjs");
+  await reset(dataDir);
+  const target = join(await tempDir(), "package");
+  await exportHandover({ portal: await openPortal({ dataDir }), out: target, now: EXPORTED_AT });
+  const names = await readdir(target, { recursive: true });
+  assert.ok(names.length > 20);
+  assert.deepEqual(names.filter((n) => n.endsWith("credentials.json")), []);
+  const text = (await Promise.all(names.filter((n) => /\.(json|jsonl|md|csv)$/.test(n)).map((n) => readFile(join(target, n), "utf8")))).join("\n");
+  const { intakeToken } = JSON.parse(await readFile(join(dataDir, "credentials.json"), "utf8"));
+  assert.equal(text.includes(intakeToken), false, "no credential value appears in any exported file");
+});

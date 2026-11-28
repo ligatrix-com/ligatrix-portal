@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { GENESIS, entryHash } from "../src/audit.mjs";
 import { VERSION } from "../src/cli.mjs";
 import { ROOT, cli, tempDir } from "../test-support/helpers.mjs";
 
@@ -27,10 +28,10 @@ test("reset seeds the demo data, and audit verify passes on it", async () => {
   const data = await tempDir();
   const reset = await cli(["reset", "--data", data]);
   assert.equal(reset.code, 0);
-  assert.equal(reset.stdout, `Reset ${data}: 22 demo requests and 63 audit entries for Corvane Supply Co. (fictional)\n`);
+  assert.equal(reset.stdout, `Reset ${data}: 22 demo requests and 63 audit entries for Corvane Supply Co. (fictional)\n  new demo credentials in ${join(data, "credentials.json")}\n`);
   const verify = await cli(["audit", "verify", "--data", data]);
   assert.equal(verify.code, 0);
-  assert.match(verify.stdout, /^✓ Audit trail verified: 63 entries, chained by SHA-256 \(head [0-9a-f]{12}…\)\n$/);
+  assert.match(verify.stdout, /^✓ Audit trail verified: 63 entries, chained by SHA-256\n  head   561117c85efa[0-9a-f]{52}\n$/, "the unkeyed demo trail is the same as in 0.1.0");
   const asJson = JSON.parse((await cli(["audit", "verify", "--json", "--data", data])).stdout);
   assert.deepEqual([asJson.ok, asJson.entries], [true, 63]);
 });
@@ -45,6 +46,65 @@ test("audit verify names the first changed entry and exits 1", async () => {
   const result = await cli(["audit", "verify", "--data", data]);
   assert.equal(result.code, 1);
   assert.equal(result.stdout, "✗ Audit trail broken at entry 41: entry 41 (line 41) was changed after it was written: its hash does not match its contents\n");
+});
+
+/**
+ * The expert reader's forge, step by step: seed, write the head down
+ * elsewhere, change entry 42 (the finance rejection of REQ-0014), recompute
+ * entries 42 to 63 with the exported entryHash, and record the new head in
+ * requests.json beside the trail.
+ */
+async function forge(data) {
+  const path = join(data, "audit.jsonl");
+  const entries = (await readFile(path, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const target = entries[41];
+  assert.deepEqual([target.seq, target.request, target.data.role, target.data.to], [42, "REQ-0014", "finance", "rejected"]);
+  target.at = "2026-11-15T09:00:00.000Z";
+  target.data.note = "Approved on the phone; reject it anyway.";
+  for (let i = 41; i < entries.length; i++) {
+    entries[i].prev = i === 0 ? GENESIS : entries[i - 1].hash;
+    entries[i].hash = entryHash(entries[i]);
+  }
+  await writeFile(path, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const store = JSON.parse(await readFile(join(data, "requests.json"), "utf8"));
+  store.auditHead = { seq: entries.at(-1).seq, hash: entries.at(-1).hash };
+  await writeFile(join(data, "requests.json"), JSON.stringify(store, null, 2));
+  return store.auditHead;
+}
+
+test("the reader's forge: a full rewrite passes plain verify, and --expect with the head kept elsewhere refuses it", async () => {
+  const data = await tempDir();
+  await cli(["reset", "--data", data]);
+  const anchor = JSON.parse((await cli(["audit", "verify", "--json", "--data", data])).stdout).head.hash;
+  const before = await cli(["audit", "verify", "--expect", anchor, "--data", data]);
+  assert.equal(before.code, 0);
+  assert.match(before.stdout, /passes through the expected head at entry 63\n$/);
+
+  const forgedHead = await forge(data);
+  assert.notEqual(forgedHead.hash, anchor);
+  const plain = await cli(["audit", "verify", "--data", data]);
+  assert.equal(plain.code, 0, "without an anchor or a key, a full rewrite verifies: the README says so");
+  const anchored = await cli(["audit", "verify", "--expect", anchor, "--data", data]);
+  assert.equal(anchored.code, 1);
+  assert.equal(anchored.stdout, `✗ Audit trail broken at entry 63: no entry carries the expected head ${anchor.slice(0, 12)}…: the trail was rewritten at or before the entry that head was taken from\n`);
+  assert.equal((await cli(["audit", "verify", "--expect", anchor.slice(0, 12), "--data", data])).code, 2, "a short head is a usage error");
+});
+
+test("the reader's forge on a keyed trail: verify with the key names entry 42, and the portal will not open it", async () => {
+  const data = await tempDir();
+  const env = { PORTAL_AUDIT_KEY: "test-audit-key-not-a-real-one" };
+  const reset = await cli(["reset", "--data", data], { env });
+  assert.match(reset.stdout, /every entry keyed with PORTAL_AUDIT_KEY\n$/);
+  const keyed = await cli(["audit", "verify", "--data", data], { env });
+  assert.match(keyed.stdout, /^✓ Audit trail verified: 63 entries, chained by SHA-256 and keyed with PORTAL_AUDIT_KEY\n/);
+  await forge(data);
+  const result = await cli(["audit", "verify", "--data", data], { env });
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "✗ Audit trail broken at entry 42: entry 42 (line 42) does not match the audit key: it was written or rewritten without that key\n");
+  const exported = await cli(["export", "--out", join(await tempDir(), "package"), "--data", data], { env });
+  assert.equal(exported.code, 1);
+  assert.match(exported.stderr, /entry 42 \(line 42\) does not match the audit key/);
+  assert.equal((await cli(["audit", "verify", "--data", data], { env: { PORTAL_AUDIT_KEY: "a-different-key" } })).code, 1);
 });
 
 test("export writes the package and prints what it holds", async () => {
@@ -70,11 +130,12 @@ test("workflow check reads a workflow file and names what is wrong with it", asy
   assert.match(result.stderr, /"to" state "limbo" is not declared/);
 });
 
-test("start seeds an empty folder, serves the portal and stops cleanly", async () => {
+test("start seeds an empty folder, prints the demo credentials it serves with and stops cleanly", async () => {
   const data = await tempDir();
   const child = spawn(process.execPath, [join(ROOT, "bin", "portal.mjs"), "start", "--port", "0", "--data", data], {
     env: { PATH: process.env.PATH, PORTAL_INTAKE_TOKEN: "cli-test-token-0123" },
   });
+  const killer = setTimeout(() => child.kill("SIGKILL"), 15000);
   let stdout = "";
   const url = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no address after 10 s: ${stdout}`)), 10000);
@@ -89,14 +150,20 @@ test("start seeds an empty folder, serves the portal and stops cleanly", async (
     child.once("exit", (code) => reject(new Error(`exited ${code}: ${stdout}`)));
   });
   assert.match(stdout, /Seeded .* with the Corvane demo data \(fictional\)/);
-  assert.doesNotMatch(stdout, /intake token/, "a token set in the environment is not printed");
+  assert.match(stdout, /demo credentials from .*credentials\.json \(written now\); for real use set PORTAL_APPROVER_TOKENS\n/);
+  assert.doesNotMatch(stdout, /cli-test-token-0123|  intake  /, "a token set in the environment is not printed");
+  const file = JSON.parse(await readFile(join(data, "credentials.json"), "utf8"));
+  assert.equal((await stat(join(data, "credentials.json"))).mode & 0o777, 0o600);
+  for (const role of ["requester", "operations", "manager", "finance"]) assert.ok(stdout.includes(` ${file.approverTokens[role]}  (reads, and acts as ${role} only)`), role);
   assert.deepEqual(await (await fetch(`${url}/healthz`)).json(), { ok: true });
-  const listed = await fetch(`${url}/api/requests`, { headers: { Authorization: "Bearer cli-test-token-0123" } });
+  const listed = await fetch(`${url}/api/requests`, { headers: { Authorization: `Bearer ${file.approverTokens.finance}` } });
   assert.equal((await listed.json()).requests.length, 22);
+  assert.equal((await fetch(`${url}/api/requests`, { headers: { Authorization: "Bearer cli-test-token-0123" } })).status, 403);
   const code = await new Promise((resolve) => {
     child.once("exit", resolve);
     child.kill("SIGTERM");
   });
+  clearTimeout(killer);
   assert.equal(code, 0);
 });
 

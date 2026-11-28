@@ -2,10 +2,10 @@
 // the audit trail, export a handover package, check a workflow file.
 
 import { readFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { parseArgs as parse } from "node:util";
-import { verifyAudit } from "./audit.mjs";
+import { isHash, verifyAudit } from "./audit.mjs";
+import { CREDENTIALS_FILE, loadCredentials } from "./credentials.mjs";
 import { exportHandover } from "./export.mjs";
 import { PACKAGE_ROOT, openPortal } from "./portal.mjs";
 import { reset, seed } from "./seed.mjs";
@@ -22,7 +22,8 @@ const HELP = {
 Commands:
   start                  Serve the portal; seeds the demo data into an empty data folder
   reset                  Clear the data folder and seed the demo data again
-  audit verify           Check every audit entry and the head the store recorded
+  audit verify           Check every audit entry, the head the store recorded and,
+                         with --expect, a head kept outside the data folder
   export --out <dir>     Write a handover package of the code, the data and the documents
   workflow check [file]  Check a workflow file (the approvals workflow by default)
 
@@ -40,20 +41,35 @@ Environment:
   PORT                    Port to listen on (default 3000)
   HOST                    Address to listen on (default 127.0.0.1)
   PORTAL_DATA_DIR         Data folder (default var/portal)
-  PORTAL_INTAKE_TOKEN     Bearer token for the intake API; a throwaway one is made and printed if unset
+  PORTAL_INTAKE_TOKEN     Bearer token that may only send requests in (POST /api/requests)
+  PORTAL_APPROVER_TOKENS  One approval credential per role: role=credential,role=credential,...
+                          Unset, the demo values in <data>/credentials.json are used and printed
+  PORTAL_AUDIT_KEY        Keys every audit entry with HMAC-SHA-256; set it before the first entry
   PORTAL_COOKIE_SECRET    Secret that signs the sign-in cookie; a random one is made if unset
   PORTAL_SECURE_COOKIES   Set to 1 behind HTTPS to mark the cookie Secure
 `,
   reset: `Usage: portal reset [--data <dir>]
 
-Removes requests.json and audit.jsonl from the data folder, and nothing else,
-then seeds the Corvane demo data again.
+Removes requests.json, audit.jsonl and credentials.json from the data folder,
+and nothing else, then seeds the Corvane demo data again and writes new random
+demo credentials. With PORTAL_AUDIT_KEY set, every audit entry is keyed.
 `,
-  audit: `Usage: portal audit verify [--data <dir>] [--json]
+  audit: `Usage: portal audit verify [--data <dir>] [--expect <sha256>] [--json]
 
-Checks that every entry follows the one before it, that no entry was changed,
-and that the log ends where the store says it does. Exits 1 and names the
-first entry that does not match.
+Checks that every entry follows the one before it, that no entry's hash was
+changed by hand, and that the log ends where the store says it does. Exits 1
+and names the first entry that does not match.
+
+The store sits beside the log, so whoever can write the data folder can
+rewrite the whole log and its head, and these checks alone then pass. Two
+options catch that rewrite:
+  --expect <sha256>   A head written down outside the data folder earlier (an
+                      export's auditHead, a ticket, a second system). Some
+                      entry must still carry exactly that hash; entries added
+                      after it are fine, and any change to it or before it fails.
+  PORTAL_AUDIT_KEY    With the key the log was written with, every entry's
+                      keyed hash is checked too, so an entry rewritten
+                      without the key is named.
 `,
   export: `Usage: portal export --out <dir> [--data <dir>] [--json]
 
@@ -77,6 +93,7 @@ export function parseArgs(args) {
       options: {
         data: { type: "string" },
         out: { type: "string" },
+        expect: { type: "string" },
         port: { type: "string" },
         host: { type: "string" },
         json: { type: "boolean" },
@@ -125,31 +142,39 @@ export async function run(args, io = {}) {
 
   const dataDir = resolve(cwd, values.data ?? env.PORTAL_DATA_DIR ?? join("var", "portal"));
   const now = io.now ?? (() => new Date());
+  const auditKey = env.PORTAL_AUDIT_KEY || undefined;
 
   try {
-    if (command === "start") return await start({ values, env, dataDir, now, out, err, onListen: io.onListen });
+    if (command === "start") return await start({ values, env, dataDir, now, out, err, auditKey, onListen: io.onListen });
 
     if (command === "reset") {
-      const state = await reset(dataDir);
+      const { state } = await reset(dataDir, { auditKey });
       out(`Reset ${dataDir}: ${state.requests.length} demo requests and ${state.auditHead.seq} audit entries for Corvane Supply Co. (fictional)\n`);
+      out(`  new demo credentials in ${join(dataDir, CREDENTIALS_FILE)}${auditKey ? "; every entry keyed with PORTAL_AUDIT_KEY" : ""}\n`);
       return 0;
     }
 
     if (command === "audit") {
       if (rest[0] !== "verify") return err('portal: "audit" needs a subcommand: portal audit verify\n'), 2;
+      if (values.expect !== undefined && !isHash(values.expect)) {
+        return err("portal: --expect needs the full head: 64 lowercase hex characters, as in export.json's auditHead.hash\n"), 2;
+      }
       // Read the files directly: opening the portal refuses a broken trail,
       // and this command exists to say where it is broken.
       const state = await readState(dataDir);
-      const result = await verifyAudit(join(dataDir, AUDIT_FILE), { expect: state.auditHead });
+      const result = await verifyAudit(join(dataDir, AUDIT_FILE), { expect: state.auditHead, anchor: values.expect, key: auditKey });
       if (values.json) out(`${JSON.stringify(result, null, 2)}\n`);
-      else if (result.ok) out(`✓ Audit trail verified: ${result.entries} entries, chained by SHA-256 (head ${result.head.hash.slice(0, 12)}…)\n`);
-      else out(`✗ Audit trail broken at entry ${result.broken.seq}: ${result.broken.reason}\n`);
+      else if (result.ok) {
+        out(`✓ Audit trail verified: ${result.entries} entries, chained by SHA-256${result.keyed ? " and keyed with PORTAL_AUDIT_KEY" : ""}\n`);
+        out(`  head   ${result.head.hash}\n`);
+        if (result.anchor) out(`  passes through the expected head at entry ${result.anchor.seq}\n`);
+      } else out(`✗ Audit trail broken at entry ${result.broken.seq}: ${result.broken.reason}\n`);
       return result.ok ? 0 : 1;
     }
 
     if (command === "export") {
       if (!values.out) return err("portal: export needs --out <dir>\n"), 2;
-      const portal = await openPortal({ dataDir, now });
+      const portal = await openPortal({ dataDir, now, auditKey });
       const result = await exportHandover({ portal, out: resolve(cwd, values.out), now });
       if (values.json) out(`${JSON.stringify(result, null, 2)}\n`);
       else {
@@ -175,21 +200,24 @@ export async function run(args, io = {}) {
   return 2;
 }
 
-async function start({ values, env, dataDir, now, out, err, onListen }) {
+async function start({ values, env, dataDir, now, out, err, auditKey, onListen }) {
   const port = Number(values.port ?? env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) return err(`portal: --port must be a port number\n`), 2;
   const host = values.host ?? env.HOST ?? "127.0.0.1";
-  let portal = await openPortal({ dataDir, now });
+  let portal = await openPortal({ dataDir, now, auditKey });
+  if (portal.keyed && !auditKey) throw new Error("this audit trail is keyed: set PORTAL_AUDIT_KEY to the key it was written with");
   if (portal.recovered > 0) out(`Rebuilt the store from the audit trail (${portal.recovered} entries it had not recorded)\n`);
   if (portal.snapshot().requests.length === 0 && !values["no-seed"]) {
-    await seed(dataDir);
-    portal = await openPortal({ dataDir, now });
+    await seed(dataDir, { auditKey });
+    portal = await openPortal({ dataDir, now, auditKey });
     out(`Seeded ${dataDir} with the Corvane demo data (fictional)\n`);
   }
-  const token = env.PORTAL_INTAKE_TOKEN || randomBytes(16).toString("hex");
+  const credentials = await loadCredentials({ env, dataDir, roles: portal.workflow.roleNames });
+  const token = credentials.intakeToken;
   const handler = createHandler({
     portal,
     intakeToken: token,
+    approverTokens: credentials.approverTokens,
     cookieSecret: env.PORTAL_COOKIE_SECRET || undefined,
     secureCookies: env.PORTAL_SECURE_COOKIES === "1",
     now,
@@ -197,10 +225,17 @@ async function start({ values, env, dataDir, now, out, err, onListen }) {
   });
   const { server, url } = await listen(handler, { port, host });
   out(`Corvane operations portal on ${url}\n`);
-  out(`  data          ${dataDir} (${portal.snapshot().requests.length} requests)\n`);
-  if (!env.PORTAL_INTAKE_TOKEN) out(`  intake token  ${token} (throwaway, for this run only; set PORTAL_INTAKE_TOKEN to choose one)\n`);
+  out(`  data          ${dataDir} (${portal.snapshot().requests.length} requests${portal.keyed ? ", audit trail keyed" : ""})\n`);
+  const { fromFile } = credentials;
+  if (fromFile.intake || fromFile.approvers) {
+    out(`  demo credentials from ${join(dataDir, CREDENTIALS_FILE)}${credentials.wroteFile ? " (written now)" : ""}; for real use set${fromFile.intake ? " PORTAL_INTAKE_TOKEN" : ""}${fromFile.intake && fromFile.approvers ? " and" : ""}${fromFile.approvers ? " PORTAL_APPROVER_TOKENS" : ""}\n`);
+    if (fromFile.intake) out(`  intake        ${token}  (sends requests in, nothing else)\n`);
+    if (fromFile.approvers) {
+      for (const role of portal.workflow.roleNames) out(`  ${role.padEnd(13)} ${credentials.approverTokens[role]}  (reads, and acts as ${role} only)\n`);
+    }
+  }
   out("Press Ctrl+C to stop.\n");
-  onListen?.({ url, server, token });
+  onListen?.({ url, server, token, approverTokens: credentials.approverTokens });
   return new Promise((resolveExit) => {
     const stop = () => server.close(() => resolveExit(0));
     process.once("SIGINT", stop);

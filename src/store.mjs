@@ -19,10 +19,10 @@ export function emptyState() {
 }
 
 /** Write `text` to `path` atomically: temporary file, flush, rename. */
-export async function writeFileAtomic(path, text) {
+export async function writeFileAtomic(path, text, { mode = 0o666 } = {}) {
   await mkdir(dirname(path), { recursive: true });
   const temp = join(dirname(path), `.${randomBytes(6).toString("hex")}.tmp`);
-  const handle = await open(temp, "w");
+  const handle = await open(temp, "w", mode);
   try {
     await handle.write(text);
     await handle.sync();

@@ -6,6 +6,11 @@
 // entry is then replayed through the approvals workflow, and the requests it
 // rebuilds must equal requests.json, request by request, with the same
 // counts and value as export.json. Any difference is an error, exit code 1.
+//
+// export.json sits beside the trail, so on its own this does not catch a
+// trail and export.json rewritten together. With PORTAL_AUDIT_KEY set, every
+// entry's keyed hash is checked as well; with PORTAL_AUDIT_EXPECT set to a
+// head kept elsewhere, the trail must pass through it.
 
 import { readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -22,6 +27,8 @@ if (!from) {
 }
 const exportDir = resolve(from);
 const dataDir = resolve(to);
+const auditKey = process.env.PORTAL_AUDIT_KEY || undefined;
+const anchor = process.env.PORTAL_AUDIT_EXPECT || undefined;
 
 function differences(expected, actual) {
   const found = [];
@@ -44,7 +51,7 @@ try {
 
   const storeProblems = validateState(stored);
   if (storeProblems.length > 0) throw new Error(`requests.json: ${storeProblems.join("; ")}`);
-  const chain = verifyAuditText(trail, { expect: recorded.auditHead });
+  const chain = verifyAuditText(trail, { expect: recorded.auditHead, key: auditKey, anchor });
   if (!chain.ok) throw new Error(`audit trail: ${chain.broken.reason}`);
 
   const workflow = await loadWorkflow(WORKFLOW_PATH);
@@ -62,7 +69,7 @@ try {
   await writeFileAtomic(join(dataDir, STORE_FILE), `${JSON.stringify(rebuilt, null, 2)}\n`);
 
   // Open the restored folder the way the portal will, and check it once more.
-  const portal = await openPortal({ dataDir });
+  const portal = await openPortal({ dataDir, auditKey });
   const reopened = await portal.verify();
   if (!reopened.ok || portal.recovered !== 0) throw new Error(`the restored folder does not open cleanly: ${reopened.broken?.reason ?? "store rebuilt"}`);
 

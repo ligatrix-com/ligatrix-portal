@@ -92,13 +92,16 @@ export function project(entries, workflow) {
 
 /**
  * Open the portal on a data folder.
- * @param {{ dataDir: string, now?: () => Date, workflowPath?: string, schemaPath?: string }} options
+ * `auditKey` (from `PORTAL_AUDIT_KEY`) keys every entry: the trail must
+ * already match it, and every new entry carries its keyed hash.
+ * @param {{ dataDir: string, now?: () => Date, workflowPath?: string, schemaPath?: string, auditKey?: string }} options
  */
-export async function openPortal({ dataDir, now = () => new Date(), workflowPath = WORKFLOW_PATH, schemaPath = SCHEMA_PATH }) {
+export async function openPortal({ dataDir, now = () => new Date(), workflowPath = WORKFLOW_PATH, schemaPath = SCHEMA_PATH, auditKey }) {
   const workflow = await loadWorkflow(workflowPath);
   const validate = await loadIntakeValidator(schemaPath);
   const auditPath = join(dataDir, AUDIT_FILE);
-  const audit = await openAuditLog(auditPath);
+  const key = auditKey || undefined;
+  const audit = await openAuditLog(auditPath, { key });
   let state = await readState(dataDir);
   let recovered = 0;
 
@@ -146,6 +149,8 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
     validate,
     recovered,
     auditPath,
+    /** Whether the trail is keyed with an audit key. */
+    keyed: audit.keyed,
 
     /** A copy of the current state. */
     snapshot: () => structuredClone(state),
@@ -204,8 +209,11 @@ export async function openPortal({ dataDir, now = () => new Date(), workflowPath
       return limit === undefined ? chosen : chosen.slice(0, limit);
     },
 
-    /** Verify the trail against the head the store recorded. */
-    verify: () => verifyAudit(auditPath, { expect: state.auditHead }),
+    /**
+     * Verify the trail against the head the store recorded, the audit key
+     * the portal was opened with, and an optional anchor kept elsewhere.
+     */
+    verify: ({ anchor } = {}) => verifyAudit(auditPath, { expect: state.auditHead, key, anchor }),
 
     /** What the dashboard shows: counts by status, what waits on whom, totals. */
     summary() {

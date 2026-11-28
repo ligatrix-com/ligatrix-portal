@@ -63,18 +63,36 @@ const safeNext = (next) => (typeof next === "string" && /^\/(?!\/)[\w\-/?=&.%]*$
 
 /**
  * Build the request handler.
- * @param {{ portal: object, intakeToken?: string, cookieSecret?: string, secureCookies?: boolean, now?: () => Date, log?: (line: string) => void }} options
+ *
+ * The API takes two kinds of bearer credential: `intakeToken`, which may only
+ * send requests in (POST /api/requests), and `approverTokens`, one per role,
+ * each of which reads requests and takes steps as its own role only.
+ *
+ * @param {{ portal: object, intakeToken?: string, approverTokens?: Record<string, string>, cookieSecret?: string, secureCookies?: boolean, now?: () => Date, log?: (line: string) => void }} options
  */
-export function createHandler({ portal, intakeToken, cookieSecret, secureCookies = false, now = () => new Date(), log = () => {} }) {
+export function createHandler({ portal, intakeToken, approverTokens = {}, cookieSecret, secureCookies = false, now = () => new Date(), log = () => {} }) {
   const { workflow } = portal;
   const signIn = createSignIn({ secret: cookieSecret ?? randomBytes(32).toString("hex"), secure: secureCookies, roles: workflow.roleNames });
   const css = readFile(join(PACKAGE_ROOT, "src", "assets", "portal.css"), "utf8");
+  const holders = [
+    ...(intakeToken ? [{ token: intakeToken, kind: "intake", role: null }] : []),
+    ...Object.entries(approverTokens)
+      .filter(([role, token]) => workflow.roleNames.includes(role) && token)
+      .map(([role, token]) => ({ token, kind: "role", role })),
+  ];
 
-  const bearerOk = (req) => {
-    if (!intakeToken) return false;
+  /** Who a request's bearer credential belongs to, or null. Every credential is compared, in constant time. */
+  const holder = (req) => {
     const header = req.headers.authorization ?? "";
-    return header.startsWith("Bearer ") && sameText(header.slice(7), intakeToken);
+    if (!header.startsWith("Bearer ")) return null;
+    const given = header.slice(7);
+    let found = null;
+    for (const h of holders) if (sameText(given, h.token) && !found) found = h;
+    return found;
   };
+  const unauthorised = (res) =>
+    sendJson(res, 401, { errors: [{ path: "", message: "a valid bearer token is required" }] }, { "WWW-Authenticate": 'Bearer realm="portal"' });
+  const forbidden = (res, message) => sendJson(res, 403, { errors: [{ path: "", message }] });
 
   async function readJson(req) {
     if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) {
@@ -95,12 +113,14 @@ export function createHandler({ portal, intakeToken, cookieSecret, secureCookies
   // ---- JSON API -----------------------------------------------------------
 
   async function api(req, res, url) {
-    if (!bearerOk(req)) {
-      return sendJson(res, 401, { errors: [{ path: "", message: "a valid bearer token is required" }] }, { "WWW-Authenticate": 'Bearer realm="portal"' });
-    }
+    const who = holder(req);
+    if (!who) return unauthorised(res);
     const parts = url.pathname.split("/").filter(Boolean); // ["api", "requests", id?, "actions"?]
 
     if (parts[1] === "requests" && parts.length === 2 && req.method === "POST") {
+      // Intake answers exactly as the contract says: anything but the intake
+      // token is a wrong token here.
+      if (who.kind !== "intake") return unauthorised(res);
       let body;
       try {
         body = await readJson(req);
@@ -114,6 +134,8 @@ export function createHandler({ portal, intakeToken, cookieSecret, secureCookies
       if (!result.duplicate) log(`intake ${id} from ${body.source}`);
       return sendJson(res, result.duplicate ? 200 : 201, { id, status, duplicate: result.duplicate }, result.duplicate ? {} : { Location: `/api/requests/${id}` });
     }
+    // Everything else needs an approval credential, and acts as its role.
+    if (who.kind !== "role") return forbidden(res, "the intake token can only send requests in; reads and steps need a role's credential");
     if (parts[1] === "requests" && parts.length === 2 && req.method === "GET") {
       const status = url.searchParams.get("status") ?? undefined;
       return sendJson(res, 200, { requests: portal.list({ status }) });
@@ -134,10 +156,14 @@ export function createHandler({ portal, intakeToken, cookieSecret, secureCookies
         }
         const errors = [];
         if (typeof body?.action !== "string") errors.push({ path: "/action", message: "is required" });
-        if (typeof body?.role !== "string") errors.push({ path: "/role", message: "is required" });
+        if (body?.role !== undefined && typeof body.role !== "string") errors.push({ path: "/role", message: "must be a string" });
         if (body?.note !== undefined && typeof body.note !== "string") errors.push({ path: "/note", message: "must be a string" });
         if (errors.length) return sendJson(res, 400, { errors });
-        const result = await portal.act(parts[2], { action: body.action, role: body.role, note: body.note ?? "", actor: `api:${body.role}` });
+        // The role is the credential's. A body that names another role is refused, not obeyed.
+        if (body.role !== undefined && body.role !== who.role) {
+          return forbidden(res, `this credential acts as ${who.role} only, not as ${body.role}`);
+        }
+        const result = await portal.act(parts[2], { action: body.action, role: who.role, note: body.note ?? "", actor: `api:${who.role}` });
         if (!result.ok) return sendJson(res, 409, { errors: [{ path: "/action", message: result.reason }], allowed: result.allowed });
         return sendJson(res, 200, { request: result.request, entry: result.entry.seq });
       }

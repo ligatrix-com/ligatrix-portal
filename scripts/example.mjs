@@ -1,8 +1,12 @@
 // The portal end to end, over real HTTP, in a temporary folder:
-// seed the demo data, take requests in through the intake API (new, repeated,
-// invalid, unauthorised), walk one through every approval, verify the audit
-// trail, export a handover package and restore it, then change one entry in
-// the trail by hand and watch verify and export refuse it.
+// seed the demo data and its credentials, take requests in through the
+// intake API (new, repeated, invalid, unauthorised), refuse a step sent with
+// the intake token or as another role, walk one request through every
+// approval with each role's own credential, verify the audit trail, export a
+// handover package and restore it. Then change one entry in the trail by hand
+// and watch verify and export refuse it; then finish that edit properly,
+// recomputing every hash and the store's head, and watch the head kept in
+// the export refuse it.
 //
 // Exits 1 if any step does not do what it should, so CI runs it on every push.
 
@@ -13,14 +17,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Writable } from "node:stream";
+import { entryHash } from "../src/audit.mjs";
 import { run } from "../src/cli.mjs";
+import { readDemoCredentials } from "../src/credentials.mjs";
 import { openPortal } from "../src/portal.mjs";
 import { createHandler, listen } from "../src/server.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const work = await mkdtemp(join(tmpdir(), "portal-example-"));
 const data = join(work, "portal-data");
-const TOKEN = "example-intake-token-not-for-production";
 let tick = Date.parse("2026-11-28T09:00:00Z");
 const now = () => new Date((tick += 60000));
 const print = (text) => process.stdout.write(text);
@@ -45,8 +50,9 @@ async function portalCommand(args, expected) {
 }
 
 let url;
+let credentials;
 /** POST one body to the intake API and check the status it answers with. */
-async function intake(label, body, { token = TOKEN, key = body.externalId, expected }) {
+async function intake(label, body, { token = credentials.intakeToken, key = body.externalId, expected }) {
   print(`\n$ POST /api/requests  ${label}\n`);
   const headers = { "Content-Type": "application/json", "Idempotency-Key": key };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -61,9 +67,24 @@ async function intake(label, body, { token = TOKEN, key = body.externalId, expec
 let server;
 try {
   await portalCommand(["reset"], 0);
+  // The demo credentials reset just wrote: one intake token, one per role.
+  credentials = await readDemoCredentials(data);
+  const { intakeToken, approverTokens } = credentials;
+
+  /** POST a step with a bearer credential; print and check the answer. */
+  async function step(id, body, token, expected) {
+    const res = await fetch(`${url}/api/requests/${id}/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    const reply = await res.json();
+    if (res.status !== expected) fail(`${body.action} on ${id} answered ${res.status}, expected ${expected}: ${JSON.stringify(reply)}`);
+    return { status: res.status, reply };
+  }
 
   const portal = await openPortal({ dataDir: data, now });
-  ({ server, url } = await listen(createHandler({ portal, intakeToken: TOKEN, now }), { port: 0 }));
+  ({ server, url } = await listen(createHandler({ portal, intakeToken, approverTokens, now }), { port: 0 }));
   const refund = JSON.parse(await readFile(join(root, "examples", "requests", "refund.json"), "utf8"));
   const purchase = JSON.parse(await readFile(join(root, "examples", "requests", "purchase.json"), "utf8"));
 
@@ -75,28 +96,29 @@ try {
   await intake("refund, wrong token", refund, { token: "guessed", expected: 401 });
   const big = await intake("purchase.json, $7,850.00", purchase, { expected: 201 });
 
-  print(`\n$ approve ${big.id}: operations, manager, finance\n`);
+  print(`\n$ approve ${big.id} with the intake token\n`);
+  const withIntake = await step(big.id, { action: "triage", role: "operations" }, intakeToken, 403);
+  print(`${withIntake.status} ${withIntake.reply.errors[0].message}\n`);
+
+  print(`\n$ approve ${big.id}: operations, then the manager, each with its own credential\n`);
   const path = [];
-  for (const [action, role] of [["triage", "operations"], ["approve", "manager"], ["approve", "finance"]]) {
-    const res = await fetch(`${url}/api/requests/${big.id}/actions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
-      body: JSON.stringify({ action, role, note: role === "finance" ? "Within the capital budget" : "" }),
-    });
-    const reply = await res.json();
-    if (res.status !== 200) fail(`${action} by ${role} answered ${res.status}: ${JSON.stringify(reply)}`);
-    path.push(reply.request.status);
+  for (const [action, role] of [["triage", "operations"], ["approve", "manager"]]) {
+    path.push((await step(big.id, { action }, approverTokens[role], 200)).reply.request.status);
   }
   print(`200 ${["submitted", ...path].join(" → ")}\n`);
+
+  print(`\n$ approve ${big.id} as finance, with the manager's credential\n`);
+  const asFinance = await step(big.id, { action: "approve", role: "finance", note: "Within the capital budget" }, approverTokens.manager, 403);
+  print(`${asFinance.status} ${asFinance.reply.errors[0].message}\n`);
+
+  print(`\n$ approve ${big.id} with the finance lead's credential\n`);
+  const done = await step(big.id, { action: "approve", note: "Within the capital budget" }, approverTokens.finance, 200);
+  path.push(done.reply.request.status);
+  print(`200 ${path.at(-2)} → ${path.at(-1)}, written as api:finance\n`);
   if (path.join() !== "in_review,finance_review,approved") fail(`the purchase took the path ${path.join(" → ")}`);
 
-  const skip = await fetch(`${url}/api/requests/${first.id}/actions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify({ action: "fulfil", role: "operations" }),
-  });
-  print(`\n$ fulfil ${first.id} before anyone approved it\n${skip.status} ${(await skip.json()).errors[0].message}\n`);
-  if (skip.status !== 409) fail(`fulfilling an unapproved request answered ${skip.status}`);
+  const skip = await step(first.id, { action: "fulfil" }, approverTokens.operations, 409);
+  print(`\n$ fulfil ${first.id} before anyone approved it\n${skip.status} ${skip.reply.errors[0].message}\n`);
 
   await portalCommand(["audit", "verify"], 0);
   await portalCommand(["export", "--out", "handover"], 0);
@@ -115,6 +137,22 @@ try {
   await writeFile(trail, lines.join("\n"));
   await portalCommand(["audit", "verify"], 1);
   await portalCommand(["export", "--out", "handover-2"], 1);
+
+  print("\n# Now finish that edit properly: recompute every hash from that entry on with\n# the package's own entryHash, and write the new head into requests.json.\n");
+  const entries = lines.filter(Boolean).map((line) => JSON.parse(line));
+  for (let i = index; i < entries.length; i++) {
+    entries[i].prev = entries[i - 1].hash;
+    entries[i].hash = entryHash(entries[i]);
+  }
+  await writeFile(trail, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const store = JSON.parse(await readFile(join(data, "requests.json"), "utf8"));
+  store.auditHead = { seq: entries.at(-1).seq, hash: entries.at(-1).hash };
+  await writeFile(join(data, "requests.json"), JSON.stringify(store, null, 2));
+  await portalCommand(["audit", "verify"], 0);
+  // The head written down at the export, kept where this edit cannot reach.
+  const kept = JSON.parse(await readFile(join(work, "handover", "data", "export.json"), "utf8")).auditHead.hash;
+  print("\n# The chain alone cannot catch a full rewrite. The head kept from the export can:\n");
+  await portalCommand(["audit", "verify", "--expect", kept], 1);
 
   print("\nEvery step did what it should.\n");
 } catch (error) {

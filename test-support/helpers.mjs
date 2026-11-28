@@ -15,6 +15,13 @@ import { createHandler, listen } from "../src/server.mjs";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const TOKEN = "test-intake-token-0123456789";
+/** One approval credential per role, as PORTAL_APPROVER_TOKENS would give them. */
+export const APPROVERS = Object.freeze({
+  requester: "test-requester-credential",
+  operations: "test-operations-credential",
+  manager: "test-manager-credential",
+  finance: "test-finance-credential",
+});
 
 const made = [];
 const servers = [];
@@ -70,7 +77,7 @@ export function intake(overrides = {}) {
 
 /** A running server on a free port, closed when the test file ends. */
 export async function startServer(portal, options = {}) {
-  const handler = createHandler({ portal, intakeToken: TOKEN, cookieSecret: "test-cookie-secret", ...options });
+  const handler = createHandler({ portal, intakeToken: TOKEN, approverTokens: APPROVERS, cookieSecret: "test-cookie-secret", ...options });
   const { server, url } = await listen(handler, { port: 0 });
   servers.push(server);
   return url;
@@ -82,6 +89,17 @@ export function postIntake(url, body, { token = TOKEN, key = body?.externalId, h
   if (token !== null) h.Authorization = `Bearer ${token}`;
   if (key !== null && key !== undefined) h["Idempotency-Key"] = key;
   return fetch(`${url}/api/requests`, { method: "POST", headers: h, body: typeof body === "string" ? body : JSON.stringify(body) });
+}
+
+/** Headers for an API call with `role`'s approval credential, or with `token`. */
+export function asRole(role, { token = APPROVERS[role], json = false } = {}) {
+  return { Authorization: `Bearer ${token}`, ...(json ? { "Content-Type": "application/json" } : {}) };
+}
+
+/** POST a step to the actions API; `credential` is a role name or `{ token }`. */
+export function postAction(url, id, body, credential) {
+  const headers = typeof credential === "string" ? asRole(credential, { json: true }) : asRole(null, { token: credential.token, json: true });
+  return fetch(`${url}/api/requests/${id}/actions`, { method: "POST", headers, body: JSON.stringify(body) });
 }
 
 /** Sign in through the form; returns the Cookie header value. */
