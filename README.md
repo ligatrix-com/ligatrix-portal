@@ -18,7 +18,7 @@ This portal answers those questions with a small system a team can read in an af
 - **One way in.** Requests arrive through one intake API, or the form on the portal, and each is checked against a
   published JSON Schema. A request sent twice by a retrying system is taken in once.
 - **Approvals that cannot be skipped.** Who may move a request, and to where, is written as data in
-  `workflows/approvals.json`. A purchase of $5,000.00 or more goes to the finance lead after the manager; the portal
+  `workflows/approvals.json`. A request of $5,000.00 or more goes to the finance lead after the manager; the portal
   refuses every move the data does not declare, and a test proves it for every state, role and amount boundary.
 - **A trail that shows any later edit.** Every step is appended to the audit trail with the SHA-256 of the entry before
   it. `portal audit verify` names the first entry that was changed, removed or added afterwards.

@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Request intake: `POST /api/requests` with a bearer token, checked against `schemas/intake-request.schema.json` by an
   in-repository JSON Schema validator; the `Idempotency-Key` header must equal the `externalId`, and a repeated key
   returns the first request without writing anything. The form at `/requests/new` takes requests in by the same rules.
-- Approvals defined as data in `workflows/approvals.json`: eight states, four roles and twelve moves, with purchases of
+- Approvals defined as data in `workflows/approvals.json`: eight states, four roles and twelve moves, with requests of
   $5,000.00 or more sent to the finance lead. The workflow is validated when it loads, and every move it does not declare
   is refused.
 - An append-only audit trail in `audit.jsonl`, each entry chained to the one before by SHA-256; `portal audit verify`
