@@ -1,6 +1,6 @@
 {
   "name": "@ligatrix/portal",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "A working operations portal: request intake, approvals, audit trail and handover export.",
   "keywords": ["operations", "portal", "approvals", "workflow", "audit-trail", "sha256", "intake"],
   "type": "module",

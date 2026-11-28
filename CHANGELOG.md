@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-11-28
+
+### Security
+
+- `portal audit tag` on a folder whose head was already keyed answered « already carries the keyed head; nothing
+  written » without comparing the store with the trail, so a `requests.json` edited by hand was reported as fine there
+  (start, export and `audit verify` already refused it). It now refuses it, naming the request and the field.
+- The store comparison reads each field's own value only, so a field named `__proto__` added by hand is named like any
+  other.
+
 ## [0.2.2] - 2026-11-28
 
 ### Security
