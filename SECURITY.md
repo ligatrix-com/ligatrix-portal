@@ -31,8 +31,15 @@ notes if you wish.
   tied to it, and every page is sent with a strict Content-Security-Policy and no scripts.
 - Sign-in by role is for the demo: anyone who can reach the sign-in page can choose a role. Put the portal behind your
   company's own sign-in before real use, and serve it over HTTPS with `PORTAL_SECURE_COOKIES=1`.
-- On its own, the audit trail shows an entry changed, removed or added by hand, and a trail cut short. It does not stop
-  someone with write access to the data folder from rewriting the trail and recomputing every hash and the recorded
-  head; the chain alone then verifies. To catch that, keep the head from each export (`auditHead.hash` in
-  `data/export.json`) somewhere they cannot write and run `portal audit verify --expect <head>`, or set
-  `PORTAL_AUDIT_KEY` before the first entry and keep the key outside the data folder.
+- On its own, the audit trail shows an entry changed, removed or added by hand, and a trail cut short while the
+  recorded head is left as it was. Someone with write access to the data folder can rewrite the trail and recompute
+  every hash, or cut entries off its end, and write the matching head into `requests.json`; the chain alone then
+  verifies.
+- With `PORTAL_AUDIT_KEY` set before the first entry and kept outside the data folder, every entry and the head in
+  `requests.json` carry an HMAC-SHA-256. Verify, start, export and `scripts/restore.mjs` refuse a missing or wrong one,
+  so an edit, a forge and a cut from the end made without the key are caught.
+- The key does not catch a rollback: the whole data folder put back to an older copy, or replaced by another copy, that
+  was validly keyed with the same key. Only `portal audit verify --expect <head>`, with the head from the latest export
+  (`auditHead.hash` in `data/export.json`) kept somewhere the server cannot write, catches that. It does not catch a
+  rollback to a copy taken after that head, so keep a new head after each export.
+- Whoever holds the key can write entries and heads that match it. Keep it as you would any secret.

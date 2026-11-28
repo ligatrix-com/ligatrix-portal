@@ -127,11 +127,14 @@ The portal holds no card or bank details.
 - One process writes at a time: the queue that orders writes lives inside that
   process, so the portal must not run as several copies on one data folder.
 - On its own, the audit chain catches an entry changed by hand, a removed or
-  inserted entry and a trail cut short. Someone who can write the data folder
-  can still rewrite an entry, recompute every later hash and the store's
-  recorded head, and the chain alone then verifies. Two things catch that:
-  \`portal audit verify --expect <head>\` with the head from each export kept
-  outside the data folder, and \`PORTAL_AUDIT_KEY\` set from the first entry.
+  inserted entry, and a trail cut short while the store's head is left alone.
+  Someone who can write the data folder can still rewrite an entry and
+  recompute every later hash, or cut entries off the end, and write the
+  matching head, and the chain alone then verifies. \`PORTAL_AUDIT_KEY\`, set
+  from the first entry, keys every entry and the store's head, so that edit,
+  forge or cut made without the key is caught. Only \`portal audit verify
+  --expect <head>\`, with the head from the latest export kept outside the data
+  folder, catches the whole folder put back to an older keyed copy.
 - The demo sign-in is a role picker. In production it sits behind the
   company's own sign-in.
 `;
@@ -332,7 +335,9 @@ the chain and the head, and names the first entry that does not match.
 
 An edited, removed, reordered or added entry is named. The store can always be
 rebuilt from the trail. Someone who can rewrite every later entry and the
-store can still forge a history, so each export's head is kept elsewhere too.
+store can still forge a history or cut its end. A key kept off the server
+(\`PORTAL_AUDIT_KEY\`) catches that, and each export's head is kept elsewhere
+too, because only that head catches an older copy of the folder put back.
 `,
   ],
 ];
