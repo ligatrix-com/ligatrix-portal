@@ -4,6 +4,8 @@ A working operations portal: request intake, approvals, audit trail and handover
 
 ![CI](https://github.com/ligatrix-com/ligatrix-portal/actions/workflows/ci.yml/badge.svg)
 
+![The dashboard, signed in as the finance lead](docs/dashboard.png)
+
 ![An operations portal and the run that proves it](docs/portal.svg)
 
 ## Why
@@ -19,17 +21,19 @@ This portal answers those questions with a small system a team can read in an af
   published JSON Schema. A request sent twice by a retrying system is taken in once.
 - **Approvals that cannot be skipped.** Who may move a request, and to where, is written as data in
   `workflows/approvals.json`. A request of $5,000.00 or more goes to the finance lead after the manager; the portal
-  refuses every move the data does not declare, and a test proves it for every state, role and amount boundary.
-- **A trail that shows any later edit.** Every step is appended to the audit trail with the SHA-256 of the entry before
-  it. `portal audit verify` names the first entry that was changed, removed or added afterwards.
+  refuses every move the data does not declare, and a test proves it for every state, role and amount boundary. Over
+  the API, each role has its own credential and acts as that role only; the token other systems use to send requests
+  in cannot approve anything.
+- **A trail that shows a later edit.** Every step is appended to the audit trail with the SHA-256 of the entry before
+  it. `portal audit verify` names the first entry that was changed by hand, removed or added. Someone who can write the
+  data folder can still rewrite the whole trail and recompute every hash; a head kept outside that folder
+  (`--expect <head>`) or a key in `PORTAL_AUDIT_KEY` catches that too.
 - **A dashboard people can use.** What is open, what waits on whom and the latest steps, on server-rendered pages with
   no scripts in the browser.
 - **Nothing locked in.** `portal export` writes the code, the data, the documents and a restore drill as one handover
   package, which [ligatrix-handover](https://github.com/ligatrix-com/ligatrix-handover) checks, verifies and drills.
 
 The demo company, Corvane Supply Co., is fictional. People appear only as roles, and every request is demo data.
-
-![The dashboard, signed in as the finance lead](docs/dashboard.png)
 
 ## Quick start
 
@@ -41,8 +45,9 @@ npm start
 ```
 
 Open <http://127.0.0.1:3000>, choose a role on the sign-in page and look around. The first start seeds 22 demo
-requests; `npm run reset` puts them back exactly as they were. The start-up lines print a throwaway intake token for the
-API unless you set your own.
+requests; `npm run reset` puts them back exactly as they were and writes new demo credentials for the API. The start-up
+lines print them: the intake token, then one approval credential per role. Set your own for real use (see
+[Configuration](#configuration)).
 
 ```sh
 npm test
@@ -70,6 +75,8 @@ The pages, after signing in as one of the four roles (requester, operations lead
 
 ### The intake API
 
+Another system sends requests in with the intake token. That token can do nothing else.
+
 ```sh
 curl -s http://127.0.0.1:3000/api/requests \
   -H "Authorization: Bearer $PORTAL_INTAKE_TOKEN" \
@@ -86,27 +93,64 @@ The body must match [`schemas/intake-request.schema.json`](schemas/intake-reques
 | `201` `{ "id": "REQ-0023", "status": "submitted", "duplicate": false }` | A new request |
 | `200` `{ "id": "REQ-0023", "status": "submitted", "duplicate": true }` | That key was seen before; nothing is written |
 | `400` `{ "errors": [{ "path": "/title", "message": "is required" }] }` | The body, its type or its key is wrong |
-| `401` | The bearer token is missing or wrong |
+| `401` | The bearer token is missing, wrong, or a role's approval credential |
 | `413` | The body is larger than 64 KB |
 | `5xx` | Try again; a retry with the same key is safe |
 
-With the same token:
+### The approvals API
+
+Reading requests and taking steps needs an approval credential. Each one belongs to one role (requester, operations,
+manager or finance) and acts as that role only: the role is taken from the credential, never from the body.
+
+```sh
+curl -s http://127.0.0.1:3000/api/requests/REQ-0018/actions \
+  -H "Authorization: Bearer <the finance credential>" \
+  -H "Content-Type: application/json" \
+  --data '{ "action": "approve", "note": "Within the capital budget" }'
+```
 
 | Call | Does |
 | --- | --- |
 | `GET /api/requests[?status=in_review]` | Lists requests |
 | `GET /api/requests/REQ-0023` | One request and the moves each role may make on it |
-| `POST /api/requests/REQ-0023/actions` `{ "action", "role", "note" }` | Takes a step: `200`, or `409` with the reason and the steps allowed |
+| `POST /api/requests/REQ-0023/actions` `{ "action", "note" }` | Takes a step as the credential's role: `200`, or `409` with the reason and the steps allowed |
 | `GET /api/audit/verify` | Verifies the audit trail |
 
-### `portal audit verify [--data <dir>] [--json]`
+| Answer | When |
+| --- | --- |
+| `401` | The credential is missing or wrong |
+| `403` | The intake token was used, or the body names a `role` other than the credential's |
 
-Recomputes every entry's hash, follows every link and compares the last entry with the one the store recorded:
+### `portal audit verify [--data <dir>] [--expect <sha256>] [--json]`
+
+Recomputes every entry's hash, follows every link and compares the last entry with the one the store recorded. It
+prints the full head, so it can be written down:
 
 ```
-✓ Audit trail verified: 63 entries, chained by SHA-256 (head 561117c85efa…)
+✓ Audit trail verified: 63 entries, chained by SHA-256
+  head   561117c85efa05498f3202b57a64f4c5f78f577671a38e1b3c17c4bdeac57e84
 ✗ Audit trail broken at entry 41: entry 41 (line 41) was changed after it was written: its hash does not match its contents
 ```
+
+That catches an entry changed by hand, a removed, swapped or inserted entry, and a trail cut short. The store's head
+sits beside the trail, so someone who can write the data folder can change an entry, recompute every later hash with
+the package's own `entryHash`, write the new head into `requests.json`, and verify then passes. Two things catch that
+rewrite:
+
+- **`--expect <sha256>`**, a head written down outside the data folder: `auditHead.hash` from an export's
+  `data/export.json`, copied into the handover record, a ticket or a second system. Some entry must still carry exactly
+  that hash. Entries added after it pass; a change to that entry or any before it fails. A rewrite of entries after the
+  head you kept is not caught, so keep a new one after each export.
+- **`PORTAL_AUDIT_KEY`**, set before the first entry (with `portal reset` or the first start). Every entry then also
+  carries an HMAC-SHA-256 of its hash. Verify with the key names the first entry rewritten without it. Keep the key
+  outside the data folder, as you would any secret.
+
+```
+✗ Audit trail broken at entry 63: no entry carries the expected head 561117c85efa…: the trail was rewritten at or before the entry that head was taken from
+✗ Audit trail broken at entry 42: entry 42 (line 42) does not match the audit key: it was written or rewritten without that key
+```
+
+`restore.mjs` checks the same way when `PORTAL_AUDIT_EXPECT` or `PORTAL_AUDIT_KEY` is set.
 
 ### `portal export --out <dir> [--data <dir>] [--json]`
 
@@ -118,7 +162,8 @@ matches the export. Refuses a folder that is not empty, and a broken audit trail
 
 ### `portal reset`, `portal workflow check [file]`
 
-`reset` clears the portal's two files from the data folder and seeds the demo data again. `workflow check` validates a
+`reset` clears the portal's three files from the data folder, seeds the demo data again and writes new random demo
+credentials to `credentials.json`. `workflow check` validates a
 workflow file: every state reachable, every state able to finish, one destination for each step at every amount.
 
 ### Exit codes
@@ -135,21 +180,28 @@ workflow file: every state reachable, every state able to finish, one destinatio
 | --- | --- | --- |
 | `PORT`, `HOST` | `3000`, `127.0.0.1` | Where `portal start` listens (`--port`, `--host` win) |
 | `PORTAL_DATA_DIR` | `var/portal` | The data folder (`--data` wins) |
-| `PORTAL_INTAKE_TOKEN` | a random value per start | The bearer token the intake API accepts |
+| `PORTAL_INTAKE_TOKEN` | the demo value in `credentials.json` | The bearer token that may only send requests in |
+| `PORTAL_APPROVER_TOKENS` | the demo values in `credentials.json` | One credential per role: `requester=…,operations=…,manager=…,finance=…`, each at least 16 characters and all different |
+| `PORTAL_AUDIT_KEY` | unset | Keys every audit entry with HMAC-SHA-256; set it before the first entry and keep it outside the data folder |
 | `PORTAL_COOKIE_SECRET` | a random value per start | Signs the sign-in cookie; set it so a restart keeps people signed in |
 | `PORTAL_SECURE_COOKIES` | unset | `1` marks the cookie `Secure`, for a portal behind HTTPS |
 
-The data folder holds two files: `requests.json`, the current state, and `audit.jsonl`, the trail it was built from.
-Back up both; the trail alone is enough to rebuild the state.
+The data folder holds `requests.json`, the current state, and `audit.jsonl`, the trail it was built from. Back up both;
+the trail alone is enough to rebuild the state. For the demo it also holds `credentials.json`, written by `portal reset`
+(or by the first start, if it is missing) with random values, readable by its owner only. It is never exported, and it
+is not used for a kind of credential set in the environment.
 
 ## The example
 
-`npm run example` runs the whole portal in a temporary folder over real HTTP: it seeds the demo, sends
-[`examples/requests/refund.json`](examples/requests/) (then the same request again, one with no title and one with a wrong
-token), walks [`purchase.json`](examples/requests/purchase.json) through operations, the manager and finance, verifies the
-audit trail, exports a handover package and restores it from the export. Then it changes one approval in the trail by hand,
-as a quiet edit would, and shows verify naming that entry and export refusing to run. It exits 1 if any step does not do
-what it should. Its last line:
+`npm run example` runs the whole portal in a temporary folder over real HTTP: it seeds the demo and its credentials,
+sends [`examples/requests/refund.json`](examples/requests/) (then the same request again, one with no title and one with
+a wrong token), and walks [`purchase.json`](examples/requests/purchase.json) through operations, the manager and finance,
+each with its own credential. On the way it shows a step sent with the intake token, and the finance step sent with the
+manager's credential, both refused with `403`. It verifies the audit trail, exports a handover package and restores it
+from the export. Then it changes one approval in the trail by hand, as a quiet edit would, and shows verify naming that
+entry and export refusing to run. Last, it finishes that edit properly, recomputing every later hash and the store's
+head: verify on its own passes, and verify with the head kept from the export refuses it. It exits 1 if any step does
+not do what it should. Its last line:
 
 ```
 Every step did what it should.
@@ -160,9 +212,15 @@ Every step did what it should.
 - **The trail is the record; the store is a view of it.** Every step is appended to `audit.jsonl` first and flushed, then
   `requests.json` is replaced. Replaying the trail through the workflow rebuilds the store exactly, which is how the
   portal recovers from a stop between the two writes and how the handover drill proves a restore.
-- **A hash chain, plus a recorded head.** Each entry's hash covers its fields and the hash before it, so a changed entry
-  breaks its own hash and a recomputed one breaks the next link. The store records the last entry, so a trail cut short
-  is caught too.
+- **A hash chain, a recorded head, and an anchor outside the folder.** Each entry's hash covers its fields and the hash
+  before it. An entry changed by hand fails its own hash. If only its hash is recomputed, the link to the next entry
+  breaks. The store records the last entry, so a trail cut short is caught too. All of that sits in the data folder, so
+  whoever can write it can recompute every later hash and the head as well. Then the chain alone verifies. A head kept
+  elsewhere (`--expect`) or a key kept elsewhere (`PORTAL_AUDIT_KEY`) is what catches that rewrite.
+- **Two kinds of API credential.** The intake token only sends requests in, so a system that holds it, such as
+  [ligatrix-integrations](https://github.com/ligatrix-com/ligatrix-integrations), cannot approve anything. Each role has
+  its own approval credential. The role a step is written with comes from the credential, and a body that names another
+  role is refused.
 - **Approvals as data.** States, roles and moves live in one JSON file, validated when it loads: unknown states, dead
   ends, unreachable states and amount conditions that overlap are refused, so a workflow change is a reviewed data change.
 - **One writer at a time.** A single in-process queue orders every write, so the idempotency check and the write that
@@ -170,8 +228,8 @@ Every step did what it should.
 - **A small JSON Schema validator.** About 150 lines implement the keywords the intake schema uses and refuse any other
   keyword when compiling, so the schema can never promise a check the portal does not make.
 - **No browser scripts, no packages.** Pages are rendered on the server with a strict Content-Security-Policy; forms
-  carry a token tied to the sign-in cookie. Sign-in by role is for the demo: a real deployment puts the portal behind the
-  company's own sign-in.
+  carry a token tied to the sign-in cookie. Sign-in by role on the pages is for the demo: a real deployment puts the
+  portal behind the company's own sign-in. The API's credentials are not a demo: they come from the environment.
 
 ## Testing
 
@@ -180,20 +238,32 @@ npm test
 npm run lint
 ```
 
-87 tests on `node:test`: the workflow checked for every state, role, step and amount boundary, a breadth-first walk and a
+103 tests on `node:test`: the workflow checked for every state, role, step and amount boundary, a breadth-first walk and a
 5,000-step random walk that never leave the declared moves; the audit chain against a changed, removed, swapped or
-inserted entry, a recomputed hash, a cut trail and stray fields; the store's atomic writes and recovery; the intake
-contract over HTTP, including repeats, simultaneous requests, a missing key and oversized bodies; the pages' sign-in,
-form tokens and escaping; the export and its restore against a changed trail, record, total and a forged move with valid
-hashes; and the CLI in-process and as a real process. CI runs the tests, the lint and `npm run example` on Node.js 20
+inserted entry, a recomputed hash, a cut trail and stray fields; a full rewrite of the trail and its head, which passes
+the chain alone and fails against an anchor and against the key; the store's atomic writes and recovery; the intake
+contract over HTTP, including repeats, simultaneous requests, a missing key and oversized bodies; the intake token
+refused on every read and step, and each of the four roles' credentials refused as each of the other three (12 cases);
+the pages' sign-in, form tokens and escaping; the export and its restore against a changed trail, record, total and a
+forged move with valid hashes; and the CLI in-process and as a real process. CI runs the tests, the lint and `npm run example` on Node.js 20
 and 22.
+
+## Part of six
+
+One example company, Corvane Supply Co., runs through six systems that work together:
+[handover](https://github.com/ligatrix-com/ligatrix-handover) ·
+[ledger](https://github.com/ligatrix-com/ligatrix-ledger) ·
+[invoicing](https://github.com/ligatrix-com/ligatrix-invoicing) ·
+[portal](https://github.com/ligatrix-com/ligatrix-portal) ·
+[integrations](https://github.com/ligatrix-com/ligatrix-integrations) ·
+[infra](https://github.com/ligatrix-com/ligatrix-infra).
 
 ## Versioning and support
 
 Releases follow [Semantic Versioning](https://semver.org). While the version is 0.x, a minor release may change the
 pages, the command-line output or the API beyond the intake contract; every change is listed in the
 [changelog](CHANGELOG.md). The data files are versioned on their own (`"format": "ligatrix-portal/1"` in
-`requests.json`, `"ligatrix-portal-export/1"` in `export.json`). The latest 0.1.x release is supported; report security
+`requests.json`, `"ligatrix-portal-export/1"` in `export.json`). The latest 0.2.x release is supported; report security
 problems as described in [SECURITY.md](SECURITY.md).
 
 ## Licence

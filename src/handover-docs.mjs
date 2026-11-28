@@ -83,7 +83,8 @@ export function architectureMd() {
 | Intake | \`code/src/portal.mjs\`, \`code/schemas/intake-request.schema.json\` | Checks every request against the intake schema, refuses a key seen before, and gives each new request a number. |
 | Schema validator | \`code/src/schema.mjs\` | Enforces the JSON Schema keywords the intake schema uses, and refuses a schema that asks for any other. |
 | Approvals | \`code/workflows/approvals.json\`, \`code/src/workflow.mjs\` | The states, roles and transitions, as data. The workflow code is the only code that decides whether a request may move. |
-| Audit trail | \`code/src/audit.mjs\` | One JSON line per step, each carrying the SHA-256 of the one before. Verify names the first entry that does not match. |
+| Audit trail | \`code/src/audit.mjs\` | One JSON line per step, each carrying the SHA-256 of the one before, and an HMAC-SHA-256 when \`PORTAL_AUDIT_KEY\` is set. Verify names the first entry that does not match. |
+| Credentials | \`code/src/credentials.mjs\` | The intake token, which only sends requests in, and one approval credential per role. |
 | Store | \`code/src/store.mjs\` | The current requests, as one JSON file replaced atomically on every write. |
 | Web and API | \`code/src/server.mjs\`, \`code/src/views.mjs\` | Server-rendered pages and the JSON API, on Node.js's own HTTP module. |
 | Export and restore | \`code/src/export.mjs\`, \`code/scripts/restore.mjs\` | Writes this package; rebuilds the records from it and proves nothing was lost. |
@@ -99,9 +100,11 @@ which is what the restore does. Amounts are integer cents.
 
 ## Integrations
 
-Other systems send requests to \`POST /api/requests\` with a bearer token and an
+Other systems send requests to \`POST /api/requests\` with the intake token and an
 \`Idempotency-Key\` header. A repeated key returns the request it first created
-and writes nothing, so a sender can retry safely.
+and writes nothing, so a sender can retry safely. The intake token can do
+nothing else: reading requests and taking steps on them needs an approval
+credential, one per role, and each acts as its own role only.
 
 ## Environments
 
@@ -112,7 +115,9 @@ and writes nothing, so a sender can retry safely.
 
 ## Security
 
-The intake API needs a bearer token, compared in constant time. The web pages
+The intake API needs the intake token, and every other API call an approval
+credential bound to one role; the role is taken from the credential, never
+from the request. All are compared in constant time. The web pages
 need a sign-in; every form carries a token bound to the sign-in cookie, and
 every page is served with a strict content security policy and no scripts.
 The portal holds no card or bank details.
@@ -121,9 +126,12 @@ The portal holds no card or bank details.
 
 - One process writes at a time: the queue that orders writes lives inside that
   process, so the portal must not run as several copies on one data folder.
-- The audit chain shows any edit made without rewriting every later entry and
-  the store's recorded head. Copy the head from each export somewhere else to
-  catch someone who can rewrite both files.
+- On its own, the audit chain catches an entry changed by hand, a removed or
+  inserted entry and a trail cut short. Someone who can write the data folder
+  can still rewrite an entry, recompute every later hash and the store's
+  recorded head, and the chain alone then verifies. Two things catch that:
+  \`portal audit verify --expect <head>\` with the head from each export kept
+  outside the data folder, and \`PORTAL_AUDIT_KEY\` set from the first entry.
 - The demo sign-in is a role picker. In production it sits behind the
   company's own sign-in.
 `;
@@ -149,7 +157,8 @@ when the data folder is empty. \`npm run reset\` puts the demo data back.
 
 1. Tag the release in the repository (\`git tag v0.1.1\`).
 2. Copy the tagged folder to the server, set \`PORTAL_DATA_DIR\`,
-   \`PORTAL_INTAKE_TOKEN\` and \`PORTAL_COOKIE_SECRET\`, and restart the service.
+   \`PORTAL_INTAKE_TOKEN\`, \`PORTAL_APPROVER_TOKENS\`, \`PORTAL_AUDIT_KEY\` and
+   \`PORTAL_COOKIE_SECRET\`, and restart the service.
 3. To roll back, copy the previous tag's folder and restart. The data format
    is versioned (\`"format": "ligatrix-portal/1"\`), so no data step is needed
    within the same format.
@@ -157,7 +166,9 @@ when the data folder is empty. \`npm run reset\` puts the demo data back.
 ## Back up
 
 Run \`portal export --out <folder>\` every night and keep 30 days. Each export
-is a complete copy: the requests, the audit trail and the documents.
+is a complete copy: the requests, the audit trail and the documents. Copy
+\`auditHead.hash\` from each export's \`data/export.json\` into the IT ticket for
+that night, where the server cannot write.
 
 ## Restore
 
@@ -173,11 +184,14 @@ requests, counts or value differ from \`export.json\`.
 ## Rotate keys
 
 Set a new \`PORTAL_INTAKE_TOKEN\`, give it to each sending system, and restart.
-A new \`PORTAL_COOKIE_SECRET\` signs everyone out.
+Set new \`PORTAL_APPROVER_TOKENS\` and give each role only its own. A new
+\`PORTAL_COOKIE_SECRET\` signs everyone out. \`PORTAL_AUDIT_KEY\` is not rotated
+in place: every entry is keyed with it, so keep it as long as the trail.
 
 ## Daily checks
 
-- \`portal audit verify\` prints "verified" and the entry count.
+- \`portal audit verify --expect <last ticket's head>\` prints "verified" and the
+  entry count.
 - Last night's export exists and its restore passes.
 
 ## Escalation
@@ -205,7 +219,8 @@ export function accessTransferMd() {
 
 ## Secrets
 
-- [x] PORTAL_INTAKE_TOKEN and PORTAL_COOKIE_SECRET replaced by Corvane IT after the handover
+- [x] PORTAL_INTAKE_TOKEN, PORTAL_APPROVER_TOKENS and PORTAL_COOKIE_SECRET replaced by Corvane IT after the handover
+- [x] PORTAL_AUDIT_KEY held by Corvane IT only, outside the server's data folder
 - [x] No other key or password is held by the portal; confirmed by a search of the repository and the server
 
 ## Admin users

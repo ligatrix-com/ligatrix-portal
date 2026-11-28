@@ -3,7 +3,7 @@
 Two intake bodies for the Corvane demo, valid against
 `schemas/intake-request.schema.json`. `npm run example` sends both to a
 portal it starts in a temporary folder; you can send them yourself while
-`npm start` runs:
+`npm start` runs, with the intake token it prints:
 
 ```sh
 curl -s http://127.0.0.1:3000/api/requests \

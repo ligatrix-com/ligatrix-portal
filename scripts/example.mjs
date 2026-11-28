@@ -138,7 +138,7 @@ try {
   await portalCommand(["audit", "verify"], 1);
   await portalCommand(["export", "--out", "handover-2"], 1);
 
-  print("\n# Now finish that edit properly: recompute every hash from that entry on with\n# the package's own entryHash, and write the new head into requests.json.\n");
+  print("\n# Now finish that edit: recompute every later hash and the head.\n");
   const entries = lines.filter(Boolean).map((line) => JSON.parse(line));
   for (let i = index; i < entries.length; i++) {
     entries[i].prev = entries[i - 1].hash;
@@ -149,9 +149,11 @@ try {
   store.auditHead = { seq: entries.at(-1).seq, hash: entries.at(-1).hash };
   await writeFile(join(data, "requests.json"), JSON.stringify(store, null, 2));
   await portalCommand(["audit", "verify"], 0);
-  // The head written down at the export, kept where this edit cannot reach.
+  // The chain alone passed: every hash and the store's head were rewritten
+  // together. The head written down at the export, kept where this edit
+  // cannot reach, catches it.
   const kept = JSON.parse(await readFile(join(work, "handover", "data", "export.json"), "utf8")).auditHead.hash;
-  print("\n# The chain alone cannot catch a full rewrite. The head kept from the export can:\n");
+  print("\n# The head kept from the export catches the full rewrite:\n");
   await portalCommand(["audit", "verify", "--expect", kept], 1);
 
   print("\nEvery step did what it should.\n");
