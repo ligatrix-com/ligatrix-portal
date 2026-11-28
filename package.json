@@ -1,0 +1,31 @@
+{
+  "name": "@ligatrix/portal",
+  "version": "0.1.0",
+  "description": "A working operations portal: request intake, approvals, audit trail and handover export.",
+  "keywords": ["operations", "portal", "approvals", "workflow", "audit-trail", "sha256", "intake"],
+  "type": "module",
+  "license": "MIT",
+  "author": "Ligatrix LLC <info@ligatrix.com>",
+  "homepage": "https://github.com/ligatrix-com/ligatrix-portal#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ligatrix-com/ligatrix-portal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ligatrix-com/ligatrix-portal/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "portal": "bin/portal.mjs"
+  },
+  "files": ["bin", "src", "schemas", "workflows", "scripts/restore.mjs", "README.md", "LICENSE", "CHANGELOG.md"],
+  "scripts": {
+    "start": "node bin/portal.mjs start",
+    "reset": "node bin/portal.mjs reset",
+    "test": "node --test test/*.test.mjs",
+    "lint": "node scripts/lint.mjs",
+    "example": "node scripts/example.mjs"
+  }
+}
